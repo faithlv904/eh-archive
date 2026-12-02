@@ -1,9 +1,9 @@
 # 服务器部署：直接从 GHCR 拉镜像（推荐），无需本地构建
-#   IMAGE=ghcr.io/OWNER/eh-archive:latest docker compose up -d
+#   IMAGE=ghcr.io/YOUR_GH_USER/eh-archive:latest docker compose up -d
 # 本地开发/自建：去掉 image 行的注释、删掉 pull_policy 行，用 build: .
 services:
   eh-archive:
-    image: ${IMAGE:-ghcr.io/OWNER/eh-archive:latest}
+    image: ${IMAGE:-ghcr.io/YOUR_GH_USER/eh-archive:latest}
     pull_policy: always          # 每次 up 都拉最新镜像（自动更新）
     container_name: eh-archive
     restart: unless-stopped
