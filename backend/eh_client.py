@@ -1,0 +1,216 @@
+"""EH 抓取客户端：双站收藏列表 + 封面下载 + 元数据
+
+复用 probe.py 中已验证的真实 HTML 解析逻辑（#favform 登录校验、
+.itg 画廊解析、next= 游标翻页、gdata API 取元数据）。
+"""
+
+import html as html_mod
+import json
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+# 让 backend/ 能 import 同级的 probe.py（位于上级目录）
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import probe  # noqa: E402
+
+SITE_PRESETS = probe.SITE_PRESETS
+ALL_COOKIE_KEYS = probe.ALL_COOKIE_KEYS
+
+
+def install_proxy(proxy_url):
+    return probe.install_proxy(proxy_url)
+
+
+def check_proxy(proxy_url):
+    return probe.check_proxy(proxy_url)
+
+
+def cookie_header(cookies):
+    return probe.cookie_header(cookies)
+
+
+def fetch_all_favorites(site, cookie_str, opts, progress=None):
+    """抓全站所有收藏（翻页直到无新条目），返回去重后的画廊列表。
+
+    progress: 可选回调 progress(page, count) 用于前端进度展示
+    """
+    all_items, seen = [], set()
+    page = 0
+    url = site["favorites"] + "?inline_set=dm_e"
+    max_pages = int(opts.get("max_pages", 0)) or 10000  # 0 表示不限
+    delay = float(opts.get("delay", 1.5))
+
+    while page < max_pages:
+        if progress:
+            progress(page, len(all_items))
+        try:
+            final_url, page_html = probe.http_get(url, cookie_str, site["host"])
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(f"HTTP {exc.code} @ {url}") from exc
+        except Exception as exc:
+            raise RuntimeError(f"请求失败 @ {url}: {exc}") from exc
+
+        ok, diag = probe.check_login(page_html, site["key"])
+        if not ok:
+            raise RuntimeError(f"登录校验失败: {diag}")
+
+        items = probe.parse_favorites(page_html)
+        new = [i for i in items if i["gid"] not in seen]
+        for it in new:
+            it["site"] = site["key"]
+        all_items.extend(new)
+        seen.update(i["gid"] for i in new)
+
+        # 优先用 next 游标，再退回 page= 分页
+        next_url, _ = probe.find_next(page_html, page + 1, site["host"])
+        if not new or next_url is None:
+            break
+        url = next_url
+        page += 1
+        time.sleep(delay)
+
+    return all_items
+
+
+def fetch_metadata(gidlist, site, cookie_str, batch_size=25):
+    """gdata 批量取元数据；返回 {gid: meta}，title 做 HTML 实体反转义"""
+    result = {}
+    for i in range(0, len(gidlist), batch_size):
+        batch = [[g["gid"], g["token"]] for g in gidlist[i : i + batch_size]]
+        payload = {"method": "gdata", "gidlist": batch, "namespace": 1}
+        try:
+            resp = probe.http_post_json(site["api"], payload, cookie_str, site["host"])
+        except Exception as exc:
+            result["__error__"] = f"gdata 请求失败: {exc}"
+            break
+        for meta in resp.get("gmetadata", []):
+            if "error" in meta:
+                continue
+            title = html_mod.unescape(meta.get("title", ""))
+            title_jpn = html_mod.unescape(meta.get("title_jpn", ""))
+            result[str(meta["gid"])] = {
+                "title": title,
+                "title_jpn": title_jpn,
+                "thumb": meta.get("thumb", ""),
+                "filecount": meta.get("filecount", ""),
+                "category": meta.get("category", ""),
+                "posted": meta.get("posted", ""),
+                "rating": meta.get("rating", ""),
+                "tags": meta.get("tags", []),
+            }
+        time.sleep(0.6)
+    return result
+
+
+def download_cover(url, dest, cookie_str, referer, timeout=30):
+    """下载封面到本地 dest；失败返回 False（不抛异常，不阻塞主流程）"""
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": probe.UA, "Cookie": cookie_str, "Referer": referer},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = resp.read()
+        if not data or len(data) < 100:
+            return False
+        dest.write_bytes(data)
+        return True
+    except Exception:
+        return False
+
+
+
+def parse_gallery_pages(html):
+    """从画廊页提取所有图片页链接（形如 /s/{ptoken}/{gid}-{page}）"""
+    import re
+    pattern = re.compile(r'/s/([0-9a-f]+)/(\d+)-(\d+)', re.I)
+    seen, pages = set(), []
+    for m in pattern.finditer(html):
+        ptoken, gid, page = m.group(1), m.group(2), int(m.group(3))
+        key = (ptoken, page)
+        if key not in seen:
+            seen.add(key)
+            pages.append({"ptoken": ptoken, "gid": gid, "page": page})
+    pages.sort(key=lambda x: x["page"])
+    return pages
+
+
+def get_gallery_page_token(site, gid, token, page, cookie_str):
+    """进入某一图片页，从 HTML 中提取原图 URL 与 nl 入口参数"""
+    page_url = f"{site['host']}/s/{token}/{gid}-{page}"
+    _, html = probe.http_get(page_url, cookie_str, site["host"])
+    # 原图链接：https://.../fullimg.php?gid=...&page=...&key=...&t=...
+    import re
+    m = re.search(r'(https?://[^\s"\']*fullimg\.php\?[^\s"\']+)', html)
+    original = m.group(1).replace("&amp;", "&") if m else ""
+    # 展示图（标准画质，通常 1280x，额度消耗小）
+    # EH 图片页的 <img id="img"> 才是正图，前面几个是站点图标
+    m2 = re.search(r'<img[^>]+id="img"[^>]+src="([^"]+)"', html, re.I)
+    if not m2:
+        m2 = re.search(r'<img[^>]+src="([^"]+)"[^>]+id="img"', html, re.I)
+    if not m2:
+        # 退而求其次：找 hath.network 或 e-hentai.org/r/ 的图片链接
+        m2 = re.search(r'(https?://[^"\']+(?:hath\.network|e-hentai\.org/r/)[^"\']+\.(?:jpg|png|webp)[^"\']*)', html, re.I)
+    display = m2.group(1).replace("&amp;", "&") if m2 else ""
+    return {"original": original, "display": display}
+
+
+def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original", progress=None):
+    """下载整个画廊并打包为 zip，返回 (成功图片数, 总页数)
+
+    quality:
+        original - 优先原图（fullimg.php），额度消耗大（10×MB）
+        standard  - 标准画质（图片页展示图，通常 1280x），额度消耗小
+    """
+    if quality not in ("original", "standard"):
+        quality = "original"
+    import zipfile
+    import io as _io
+
+    gallery_url = f"{site['host']}/g/{gid}/{token}/"
+    _, html = probe.http_get(gallery_url, cookie_str, site["host"])
+    pages = parse_gallery_pages(html)
+    if not pages:
+        raise RuntimeError("未解析到任何图片页（画廊可能已删除或需要登录）")
+
+    total = len(pages)
+    dest_zip.parent.mkdir(parents=True, exist_ok=True)
+    tmp_zip = dest_zip.with_suffix(".zip.tmp")
+    ok = 0
+    with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED, compresslevel=4) as zf:
+        for idx, p in enumerate(pages):
+            try:
+                info = get_gallery_page_token(site, gid, p["ptoken"], p["page"], cookie_str)
+                if quality == "original" and info["original"]:
+                    img_url = info["original"]
+                else:
+                    # standard 或原图不可用时用展示图
+                    img_url = info["display"] or info["original"]
+                if not img_url:
+                    continue
+                req = urllib.request.Request(
+                    img_url,
+                    headers={"User-Agent": probe.UA, "Cookie": cookie_str, "Referer": site["host"]},
+                )
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    data = resp.read()
+                if len(data) < 100:
+                    continue
+                ext = ".webp" if "webp" in img_url.lower() else ".jpg"
+                zf.writestr(f"{p['page']:04d}{ext}", data)
+                ok += 1
+            except Exception:
+                pass
+            if progress:
+                progress(idx + 1, total)
+            time.sleep(0.15)
+    if ok == 0:
+        tmp_zip.unlink(missing_ok=True)
+        raise RuntimeError("所有图片下载失败")
+    tmp_zip.replace(dest_zip)
+    return ok, total

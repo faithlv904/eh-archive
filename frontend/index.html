@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>EH 收藏归档</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="/static/style.css?v=2">
+</head>
+<body>
+<div class="ambient"></div>
+<div id="js-error" class="js-error hidden"></div>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+    </div>
+    <div class="brand-text">
+      <span class="brand-title">EH 收藏归档</span>
+      <span class="brand-sub">Personal archive</span>
+    </div>
+  </div>
+  <nav class="top-actions">
+    <button id="btn-diagnostics" class="text-btn" title="逐项检查系统状态、Cookie、EH 连通性、OneDrive 授权">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h3l2-5 3 10 2.5-7 1.5 4 1.5-2H21"/></svg>
+      <span>诊断</span>
+    </button>
+    <button id="btn-refresh" class="text-btn" title="重新读取本地收藏列表（不访问 EH）">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>
+      <span>刷新</span>
+    </button>
+    <button id="btn-settings" class="text-btn" title="Cookie、OneDrive、定时同步、磁盘阈值等设置">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21h-4v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3v-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9L4.2 7l2.8-2.8.1.1a1.7 1.7 0 0 0 1.9.3 1.7 1.7 0 0 0 1-1.5V3h4v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.5 1H21v4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+      <span>设置</span>
+    </button>
+    <button id="btn-logout" class="text-btn" title="退出登录">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
+      <span>退出</span>
+    </button>
+    <button id="btn-sync" class="btn btn-primary" title="① 第一步：访问 EH 站点抓取收藏夹列表、封面和元数据（不下载原图、不上传 OneDrive）">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/></svg>
+      <span>① 抓取收藏夹</span>
+    </button>
+  </nav>
+</header>
+
+<div id="taskbar" class="taskbar hidden">
+  <div class="task-spinner"></div>
+  <div class="task-info">
+    <div style="display:flex;gap:10px;align-items:center">
+      <span id="task-stage" class="task-stage"></span>
+      <span id="task-message">准备中…</span>
+    </div>
+    <div class="task-progress"><div id="task-bar" class="task-bar"></div></div>
+  </div>
+  <span id="task-count" class="task-count"></span>
+  <span id="task-pct" class="task-count" style="font-weight:600;color:var(--accent)"></span>
+  <button id="task-dismiss" class="icon-btn" title="收起">×</button>
+</div>
+
+<main>
+  <section class="hero">
+    <div class="hero-left">
+      <h1>你的收藏，<em>尽在掌握</em></h1>
+      <p>分两步：<b>① 抓取收藏夹</b>（读取 EH 收藏列表与封面）→ <b>② 转存 OneDrive</b>（下载原图打包上传）。两者互不影响。</p>
+      <div id="eh-quota-bar" class="eh-quota-bar">
+        <span class="quota-label">EH 额度</span>
+        <span id="eh-quota-text" class="muted">查询中…</span>
+        <div id="eh-quota-mini" class="quota-mini"><div id="eh-quota-fill"></div></div>
+        <button id="btn-eh-account" class="quota-detail-btn" title="查看余额与额度规则">详情 ↗</button>
+      </div>
+      <div class="hero-actions">
+        <button id="btn-history" class="btn btn-small">同步记录</button>
+      </div>
+      <div id="last-sync-info" class="last-sync-info muted"></div>
+    </div>
+    <div class="stat-cards">
+      <div class="stat-card"><span id="stat-total" class="stat-num">—</span><span class="stat-label">画廊</span></div>
+      <div class="stat-card"><span id="stat-cover" class="stat-num">—</span><span class="stat-label">封面</span></div>
+      <div class="stat-card"><span id="stat-cat" class="stat-num">—</span><span class="stat-label">分类</span></div>
+      <div class="stat-card od-stat"><span id="stat-od" class="stat-num">—</span><span class="stat-label">已转存</span></div>
+    </div>
+  </section>
+
+  <div class="od-banner" id="od-banner">
+    <div class="od-banner-info">
+      <span class="od-dot" id="od-dot"></span>
+      <div>
+        <div class="od-banner-title" id="od-banner-title">OneDrive 未连接</div>
+        <div class="od-banner-sub" id="od-banner-sub">授权后可将画廊转存到云端</div>
+      </div>
+    </div>
+    <div class="od-banner-actions">
+      <button id="btn-od-auth" class="btn btn-small">连接 OneDrive</button>
+      <button id="btn-od-verify" class="btn btn-small" title="检查已转存的文件是否还在 OneDrive（防止手动删除或上传中断）">核对远端</button>
+      <button id="btn-od-upload-all" class="btn btn-small btn-primary" title="② 第二步：把收藏夹里的画廊下载原图→打包 zip→上传 OneDrive→删本地 zip">② 转存到 OneDrive</button>
+    </div>
+  </div>
+
+  <div class="toolbar">
+    <div class="search-box">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+      <input id="search" type="search" placeholder="搜索标题、标签、分类…" autocomplete="off">
+      <kbd>⌘K</kbd>
+    </div>
+    <select id="sort" class="sort-select" title="排序">
+      <option value="gid">最新加入</option>
+      <option value="title">标题 A→Z</option>
+      <option value="posted">发布时间</option>
+      <option value="pages">页数最多</option>
+    </select>
+  </div>
+
+  <div id="category-filters" class="filter-row"></div>
+
+  <div class="result-line">
+    <span id="result-count" class="muted"></span>
+    <span class="view-hint">点击卡片查看详情</span>
+  </div>
+
+  <div id="gallery-grid" class="grid"></div>
+  <div id="skeleton-grid" class="grid skeleton-grid hidden"></div>
+  <div id="empty" class="empty hidden">
+    <div class="empty-icon">
+      <svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+    </div>
+    <h2 id="empty-title">还没有数据</h2>
+    <p id="empty-desc">点右上角「同步收藏」开始归档</p>
+    <button id="empty-action" class="btn btn-primary">开始同步</button>
+    <button id="empty-retry" class="btn" style="margin-left:8px;display:none">重试加载</button>
+  </div>
+</main>
+
+<div id="modal" class="modal hidden">
+  <div class="modal-backdrop" onclick="closeModal()"></div>
+  <div class="modal-card">
+    <button class="modal-close" onclick="closeModal()">×</button>
+    <div class="modal-body">
+      <div class="modal-cover-wrap">
+        <img id="modal-cover" class="modal-cover" src="" alt="">
+        <div id="modal-cover-missing" class="modal-cover-missing hidden">暂无封面</div>
+      </div>
+      <div class="modal-info">
+        <div class="modal-eyebrow">GALLERY DETAILS</div>
+        <h2 id="modal-title"></h2>
+        <div id="modal-title-jpn" class="modal-jpn"></div>
+        <div class="meta-grid" id="modal-meta"></div>
+        <div class="tag-section">
+          <div class="section-label">标签</div>
+          <div id="modal-tags" class="tags"></div>
+        </div>
+        <div class="modal-actions">
+          <button id="btn-od-upload-one" class="btn btn-primary">☁ 转存到 OneDrive</button>
+          <button id="btn-od-open" class="btn" style="display:none">↗ 打开 OneDrive 文件</button>
+          <button id="btn-download-local" class="btn">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+            下载到本地
+          </button>
+          <a id="link-origin" class="btn" href="#" target="_blank" rel="noopener">打开原页面 ↗</a>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="settings" class="drawer hidden">
+  <div class="drawer-backdrop" onclick="closeSettings()"></div>
+  <div class="drawer-card">
+    <button class="modal-close" onclick="closeSettings()">×</button>
+    <div class="drawer-head">
+      <div class="modal-eyebrow">PREFERENCES</div>
+      <h2>设置</h2>
+    </div>
+
+    <section class="setting-section">
+      <div class="section-head"><span class="section-icon">◎</span><h3>网络</h3></div>
+      <label>代理地址</label>
+      <input id="cfg-proxy" type="text" placeholder="http://127.0.0.1:7897">
+      <p class="hint">海外服务器留空即直连；本机走 Clash 填混合端口（默认 7897）。修改后需重启服务。</p>
+    </section>
+
+    <section class="setting-section">
+      <div class="section-head"><span class="section-icon">◈</span><h3>EH Cookie</h3>
+        <a href="/static/cookie-helper.html" target="_blank" class="btn btn-small" style="margin-left:auto;padding:4px 10px;font-size:11px">快速获取助手 ↗</a>
+      </div>
+      <div id="cookie-forms"></div>
+      <p class="hint">支持整段粘贴（<code>k=v; k2=v2</code> 格式自动拆分）。带星号的是已保存值，留空表示不修改。</p>
+    </section>
+
+    <section class="setting-section">
+      <div class="section-head"><span class="section-icon">◷</span><h3>同步</h3></div>
+      <label>翻页间隔（秒）</label>
+      <input id="cfg-delay" type="number" step="0.1" min="0.5" value="1.5">
+      <p class="hint">EH 对频率敏感，建议不要低于 1 秒。表站/里站按 gid 自动去重。</p>
+      <div class="toggle-row">
+        <label class="toggle-label">定时同步</label>
+        <label class="switch"><input id="cfg-sched-enabled" type="checkbox"><span class="slider"></span></label>
+      </div>
+      <label>同步间隔（小时）</label>
+      <input id="cfg-sched-hours" type="number" step="0.5" min="0.5" max="720" value="24">
+      <p class="hint" id="sched-hint">定时同步在应用运行时生效。</p>
+      <p class="hint" id="cfg-next-sync" style="color:var(--accent)"></p>
+    </section>
+
+    <section class="setting-section">
+      <div class="section-head"><span class="section-icon">▣</span><h3>存储与并发</h3></div>
+      <div id="disk-info" class="disk-info">读取中…</div>
+      <label>磁盘最低剩余空间（GB，低于此值停止转存）</label>
+      <input id="cfg-min-free" type="number" step="0.5" min="0.5" value="5">
+      <p class="hint">转存时会先下载 zip 到本地再上传，需预留空间。低于阈值自动停止，防止硬盘写满。</p>
+    </section>
+
+    <section class="setting-section">
+      <div class="section-head"><span class="section-icon">☁</span><h3>OneDrive</h3></div>
+      <label>账号类型</label>
+      <select id="cfg-od-provider" class="sort-select" style="width:100%;margin-bottom:10px">
+        <option value="global">个人版 / Microsoft 365（推荐）</option>
+        <option value="cn">世纪互联（组织账号）</option>
+      </select>
+      <label>保存文件夹</label>
+      <div class="folder-picker">
+        <input id="cfg-od-folder" type="text" placeholder="EH Archive" value="EH Archive">
+        <button id="btn-browse-folders" class="btn btn-small" type="button">浏览</button>
+      </div>
+      <div id="folder-browser" class="folder-browser hidden">
+        <div class="folder-browser-head">
+          <button id="folder-up" class="btn btn-small">↑ 上级</button>
+          <span id="folder-current" class="muted">/</span>
+        </div>
+        <div id="folder-list" class="folder-list"></div>
+        <button id="folder-select" class="btn btn-small btn-primary">选择当前目录</button>
+      </div>
+      <label>回调地址（可选，留空自动生成）</label>
+      <input id="cfg-od-redirect" type="text" placeholder="留空自动使用当前地址">
+      <label>下载画质</label>
+      <select id="cfg-od-quality" class="sort-select" style="width:100%;margin-bottom:10px">
+        <option value="original">原图（额度消耗大：10 × MB）</option>
+        <option value="standard">标准画质（1280x，额度消耗小）</option>
+      </select>
+      <p class="hint">你的 EH 额度是 IP 制且当前可能受限。批量转存建议用标准画质，省额度；单本收藏想要高清再选原图。</p>
+      <details class="advanced">
+        <summary>高级：自定义 Azure 应用（可选）</summary>
+        <label>应用 ID (client_id)</label>
+        <input id="cfg-od-client" type="text" placeholder="留空使用内置公共凭据">
+        <label>客户端密钥 (client_secret)</label>
+        <input id="cfg-od-secret" type="password" placeholder="留空使用内置公共凭据">
+      </details>
+      <p class="hint" id="od-hint">默认使用内置凭据，点顶部「连接 OneDrive」→ 微软登录页登录 → 同意授权即可，不用注册 Azure 应用。</p>
+    </section>
+
+    <div class="drawer-footer">
+      <button id="btn-save-config" class="btn btn-primary">保存设置</button>
+      <span id="save-status" class="muted"></span>
+    </div>
+  </div>
+</div>
+
+<!-- 同步历史 -->
+<div id="history-modal" class="modal hidden">
+  <div class="modal-backdrop" onclick="closeHistory()"></div>
+  <div class="modal-card" style="width:min(700px,94vw)">
+    <button class="modal-close" onclick="closeHistory()">×</button>
+    <div style="padding:26px 28px">
+      <div class="modal-eyebrow">HISTORY</div>
+      <h2 style="margin:0 0 18px;font-size:19px">同步记录</h2>
+      <div id="history-body"><div class="muted">加载中…</div></div>
+    </div>
+  </div>
+</div>
+
+<!-- EH 账号信息 -->
+<div id="eh-modal" class="modal hidden">
+  <div class="modal-backdrop" onclick="closeEhModal()"></div>
+  <div class="modal-card" style="width:min(600px,94vw)">
+    <button class="modal-close" onclick="closeEhModal()">×</button>
+    <div style="padding:26px 28px">
+      <div class="modal-eyebrow">EH ACCOUNT</div>
+      <h2 style="margin:0 0 18px;font-size:19px">EH 账号额度与余额</h2>
+      <div id="eh-account-body"><div class="muted">查询中…</div></div>
+      <div class="eh-note">
+        <b>关于原图下载与额度</b><br>
+        EH 的图片额度是持续回复的池（不是每日重置）。下载原图消耗最大：<code>10 × 文件大小(MB)</code> 点，例如 2MB 原图扣 20 点；浏览普通图片页 1 点、1600x 为 3 点、2400x 为 5 点。<br>
+        额度用尽时：若开了 H@H，浏览会强制降到 1280x、原图会自动扣 GP；没开 H@H 则会遇到 509 带宽限制。<br>
+        <b>建议</b>：批量转存前先看这里剩余额度；不够时可花 GP 重置，或等它自动回复（约 3–5 点/分钟）。
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 诊断面板 -->
+<div id="diag-modal" class="modal hidden">
+  <div class="modal-backdrop" onclick="closeDiag()"></div>
+  <div class="modal-card diag-card">
+    <button class="modal-close" onclick="closeDiag()">×</button>
+    <div class="diag-head">
+      <div>
+        <div class="modal-eyebrow">DIAGNOSTICS</div>
+        <h2>系统诊断</h2>
+      </div>
+      <button id="diag-rerun" class="btn btn-small">重新检测</button>
+    </div>
+    <div id="diag-summary" class="diag-summary"></div>
+    <div id="diag-content" class="diag-content">
+      <div class="muted" style="padding:30px;text-align:center">检测中…</div>
+    </div>
+    <div class="diag-foot">
+      <span class="muted">检测会实际访问 EH 站点（1 次请求/站），用于确认 Cookie 与 IP 状态。</span>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script src="/static/app.js?v=2"></script>
+</body>
+</html>

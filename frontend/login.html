@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>登录 · EH 收藏归档</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+body { display: grid; place-items: center; min-height: 100vh; }
+.login-card {
+  width: min(400px, 92vw); padding: 36px;
+  background: var(--surface); border: 1px solid var(--border-light);
+  border-radius: 18px; box-shadow: var(--shadow);
+}
+.login-mark {
+  width: 48px; height: 48px; border-radius: 13px; margin-bottom: 20px;
+  display: grid; place-items: center;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  color: #0c0e13; font-size: 22px; font-weight: 700;
+}
+.login-card h1 { margin: 0 0 6px; font-size: 20px; }
+.login-card .sub { color: var(--muted); font-size: 12px; margin-bottom: 26px; }
+.login-card label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+.login-card input {
+  width: 100%; padding: 11px 13px; margin-bottom: 16px;
+  background: var(--bg-2); border: 1px solid var(--border); border-radius: 9px;
+  color: var(--text); font-size: 14px; outline: none;
+}
+.login-card input:focus { border-color: var(--accent); }
+.login-card .btn { width: 100%; padding: 11px; }
+.login-msg { min-height: 18px; font-size: 12px; color: var(--danger); margin-bottom: 8px; }
+.login-tip { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); font-size: 11px; color: var(--muted); line-height: 1.6; }
+</style>
+</head>
+<body>
+<div class="ambient"></div>
+<div class="login-card">
+  <div class="login-mark">E</div>
+  <h1 id="login-title">EH 收藏归档</h1>
+  <div class="sub" id="login-sub">登录后查看你的收藏</div>
+  <div class="login-msg" id="login-msg"></div>
+  <form id="login-form">
+    <div id="setup-token-box" style="display:none">
+      <label for="setup-token">初始化令牌（见服务启动日志）</label>
+      <input id="setup-token" type="text" autocomplete="off" placeholder="一次性令牌">
+    </div>
+    <label for="username">用户名</label>
+    <input id="username" type="text" autocomplete="username" placeholder="输入用户名" required>
+    <label for="password">密码</label>
+    <input id="password" type="password" autocomplete="current-password" placeholder="输入密码" required>
+    <button type="submit" class="btn btn-primary" id="login-btn">登录</button>
+  </form>
+  <div class="login-tip" id="login-tip">登录状态保持 30 天，不绑定 IP，换网络不用重新登录。</div>
+</div>
+<script>
+const $ = (s) => document.querySelector(s);
+const msg = $('#login-msg');
+let mode = 'login';
+
+async function api(path, body) {
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify(body || {}),
+  });
+  let data = {};
+  try { data = await res.json(); } catch (_) {}
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+(async () => {
+  try {
+    const res = await fetch('/api/auth/status');
+    const data = await res.json();
+    if (data.needs_setup) {
+      mode = 'setup';
+      $('#login-title').textContent = '初始化密码';
+      $('#login-sub').textContent = '首次使用，设置一个登录密码';
+      $('#login-btn').textContent = '设置并进入';
+      $('#password').placeholder = '至少 6 位';
+      $('#setup-token-box').style.display = 'block';
+      $('#login-tip').textContent = '初始化令牌在服务启动日志里（或 data/.setup_token 文件）。这是防抢注的一次性令牌。';
+    } else if (data.logged_in) {
+      location.replace('/');
+    }
+  } catch (_) {}
+})();
+
+$('#login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const password = $('#password').value;
+  msg.textContent = '';
+  $('#login-btn').disabled = true;
+  try {
+    const payload = { password };
+    payload.username = $('#username').value.trim();
+    if (mode === 'setup') payload.setup_token = $('#setup-token').value.trim();
+    await api(mode === 'setup' ? '/api/auth/setup' : '/api/auth/login', payload);
+    location.replace('/');
+  } catch (err) {
+    msg.textContent = err.message;
+    $('#login-btn').disabled = false;
+  }
+});
+</script>
+</body>
+</html>

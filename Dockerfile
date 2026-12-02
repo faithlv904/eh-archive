@@ -1,0 +1,28 @@
+FROM python:3.13-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    TZ=Asia/Shanghai
+
+WORKDIR /app
+
+# openssl 用于 rclone 凭据解密回退（cryptography 缺失时）；ca-certificates 用于 HTTPS
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends openssl ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+# 应用代码（零第三方 Python 依赖，无需 pip install）
+COPY backend/ ./backend/
+COPY frontend/ ./frontend/
+COPY probe.py ./probe.py
+COPY cookies.example.json ./cookies.example.json
+
+# cookies.json 与 data/ 由 volume 挂载，镜像内不打包任何真实凭证
+RUN mkdir -p /app/data && chmod +x /app/backend/app.py
+
+EXPOSE 8765
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/api/auth/status', timeout=3)" || exit 1
+
+CMD ["python", "backend/app.py", "0.0.0.0", "8765"]

@@ -1,0 +1,1046 @@
+#!/usr/bin/env python3
+"""eh-archive 后端 API（零第三方依赖，Python 3.8+）
+
+启动：
+    python backend/app.py                # 默认双栈（::），localhost 与 127.0.0.1 都可连
+    python backend/app.py 0.0.0.0 8765   # 服务器/Docker 监听 IPv4 公网
+
+API 列表：
+    GET  /api/config          获取当前配置（Cookie 打码）
+    POST /api/config/cookie   更新某站点 Cookie（body: {site, cookies}）
+    POST /api/config/schedule 更新定时同步设置（body: {enabled, interval_hours}）
+    GET  /api/galleries       所有画廊（前端建内存索引）
+    GET  /api/stats           统计
+    POST /api/sync            触发全量同步（异步任务）
+    GET  /api/task            当前任务状态
+    GET  /api/cover/{gid}     封面图片（本地文件）
+    POST /api/download/{gid}  触发该画廊下载到本地 zip（占位）
+    GET  /api/onedrive/auth   OneDrive OAuth 授权链接
+    GET  /api/onedrive/callback  OAuth 回调
+    GET  /api/onedrive/status OneDrive 连接状态
+    POST /api/onedrive/upload/{gid}  转存单个画廊到 OneDrive
+    POST /api/onedrive/upload-all    批量转存未同步画廊
+    GET  /                    前端页面
+"""
+
+import json
+import mimetypes
+import os
+import re
+import secrets
+import socket
+import sys
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import eh_client
+import store
+import onedrive
+import auth
+import diagnostics
+import oauth_callback
+import eh_account
+import sync_history
+
+ROOT = Path(__file__).resolve().parent.parent
+CONFIG_PATH = ROOT / "cookies.json"
+DATA_ROOT = ROOT / "data"
+FRONTEND_DIR = ROOT / "frontend"
+
+# 全局任务状态（进程内，重启即清空；不影响已落盘的数据）
+TASK = {
+    "running": False,
+    "type": None,
+    "page": 0,
+    "count": 0,
+    "total": 0,
+    "stage": "",
+    "percent": 0,
+    "message": "",
+    "started_at": None,
+    "error": None,
+}
+TASK_LOCK = threading.Lock()
+
+# 定时调度状态
+SCHED = {
+    "enabled": False,
+    "interval_hours": 24,
+    "last_run": None,
+    "next_run": None,
+    "thread": None,
+}
+SCHED_LOCK = threading.Lock()
+
+
+def load_cfg():
+    if not CONFIG_PATH.exists():
+        return {}
+    return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+
+
+def save_cfg(cfg):
+    store.atomic_write_json(CONFIG_PATH, cfg)
+
+
+def mask(value):
+    if not value:
+        return ""
+    s = str(value)
+    return s[:3] + "*" * max(0, min(len(s) - 3, 8)) if len(s) > 6 else "***"
+
+
+def mask_proxy(value):
+    """代理 URL 脱敏：只保留 scheme + host + port，去掉 user:pass"""
+    if not value:
+        return ""
+    try:
+        from urllib.parse import urlparse
+        p = urlparse(value if "://" in value else "http://" + value)
+        host = p.hostname or ""
+        port = f":{p.port}" if p.port else ""
+        return f"{p.scheme or 'http'}://{host}{port}" if host else "(已配置)"
+    except Exception:
+        return "(已配置)"
+
+
+def init_runtime():
+    """启动时安装代理 + 创建数据目录"""
+    cfg = load_cfg()
+    proxy = cfg.get("proxy", "")
+    mode = eh_client.install_proxy(proxy)
+    DATA_ROOT.mkdir(parents=True, exist_ok=True)
+    print(f"[启动] 网络模式: {mode}")
+    print(f"[启动] 数据目录: {DATA_ROOT}")
+    if not auth.is_configured():
+        token = auth.get_setup_token()
+        print(f"\n{'=' * 56}")
+        print(f"[初始化] 首次使用，请在登录页输入以下令牌设置密码：")
+        print(f"[初始化] {token}")
+        print(f"[初始化] 也可读取文件 data/.setup_token")
+        print(f"{'=' * 56}\n")
+
+
+def task_set(**kwargs):
+    with TASK_LOCK:
+        TASK.update(kwargs)
+
+
+def task_snapshot():
+    with TASK_LOCK:
+        return dict(TASK)
+
+
+def start_task(task_type, target):
+    """统一的任务启动入口，手动与定时共用"""
+    with TASK_LOCK:
+        if TASK["running"]:
+            return False, dict(TASK)
+        TASK.update({
+            "running": True,
+            "type": task_type,
+            "page": 0,
+            "count": 0,
+            "total": 0,
+            "stage": "准备中",
+            "percent": 0,
+            "message": "准备中",
+            "started_at": time.time(),
+            "error": None,
+        })
+    threading.Thread(target=target, daemon=True).start()
+    return True, task_snapshot()
+
+
+def scheduler_loop():
+    """定时同步守护线程：按配置间隔检查并触发
+
+    注意：绝不能在持锁时 sleep，否则 /api/config 读 SCHED 会被阻塞几十秒。
+    """
+    while True:
+        with SCHED_LOCK:
+            enabled = SCHED["enabled"]
+            interval = max(1, float(SCHED["interval_hours"])) * 3600
+            now = time.time()
+            last = SCHED["last_run"] or 0
+        if not enabled:
+            time.sleep(30)  # 锁外睡眠
+            continue
+        if now - last < interval:
+            with SCHED_LOCK:
+                SCHED["next_run"] = last + interval
+            time.sleep(min(30, max(1, last + interval - now)))  # 锁外睡眠
+            continue
+        with TASK_LOCK:
+            busy = TASK["running"]
+        if not busy:
+            print(f"[定时] 触发同步（间隔 {SCHED['interval_hours']} 小时）")
+            SYNC_AUTO_FLAG.set("scheduled")
+            start_task("sync", run_sync)
+            with SCHED_LOCK:
+                SCHED["last_run"] = time.time()
+                SCHED["next_run"] = time.time() + interval
+        else:
+            print("[定时] 任务仍在运行，本轮跳过")
+            with SCHED_LOCK:
+                SCHED["last_run"] = time.time()
+        time.sleep(30)
+
+
+def init_scheduler():
+    cfg = load_cfg()
+    sched = cfg.get("schedule") or {}
+    with SCHED_LOCK:
+        SCHED["enabled"] = bool(sched.get("enabled", False))
+        SCHED["interval_hours"] = float(sched.get("interval_hours", 24))
+        SCHED["last_run"] = sched.get("last_run")
+        if SCHED["enabled"]:
+            interval = max(1, SCHED["interval_hours"]) * 3600
+            base = SCHED["last_run"] or time.time()
+            SCHED["next_run"] = base + interval
+        else:
+            SCHED["next_run"] = None
+    SCHED["thread"] = threading.Thread(target=scheduler_loop, daemon=True)
+    SCHED["thread"].start()
+    print(f"[启动] 定时同步: {'开启' if SCHED['enabled'] else '关闭'}，间隔 {SCHED['interval_hours']} 小时")
+
+
+def run_sync():
+    """后台线程：全量同步双站收藏（按 gid 去重，以里站优先）"""
+    try:
+        cfg = load_cfg()
+        proxy = cfg.get("proxy", "")
+        eh_client.install_proxy(proxy)
+        opts = {
+            "max_pages": int(cfg.get("max_pages", 0)),
+            "delay": float(cfg.get("delay", 1.5)),
+        }
+        sites = probe_load_sites(cfg)
+        if not sites:
+            task_set(running=False, error="没有可用站点配置", message="没有可用站点配置")
+            return
+
+        # 里站优先：里站数据更全，同 gid 不会被表站覆盖
+        sites.sort(key=lambda s: 0 if s["key"] == "ex" else 1)
+
+        all_items, seen = [], set()
+        for site in sites:
+            cookie_str = eh_client.cookie_header(site["cookies"])
+            def progress(page, count):
+                task_set(page=page, count=count, message=f"{site['label']} 抓取第 {page + 1} 页")
+
+            items = eh_client.fetch_all_favorites(site, cookie_str, opts, progress=progress)
+            for it in items:
+                if it["gid"] not in seen:
+                    it["site"] = site["key"]
+                    all_items.append(it)
+                    seen.add(it["gid"])
+            task_set(message=f"{site['label']} 完成，累计 {len(all_items)} 个画廊", count=len(all_items))
+
+        if not all_items:
+            task_set(running=False, error="没有抓到任何画廊", message="没有抓到任何画廊")
+            return
+
+        # 批量补元数据（gdata）
+        task_set(message=f"取元数据（共 {len(all_items)} 条）")
+        ex_site = next((s for s in sites if s["key"] == "ex"), sites[0])
+        ex_cookie = eh_client.cookie_header(ex_site["cookies"])
+        metas = eh_client.fetch_metadata(all_items, ex_site, ex_cookie)
+
+        # 入库 + 下载封面
+        for idx, item in enumerate(all_items):
+            gid = item["gid"]
+            meta = metas.get(gid, {})
+            store.ensure_gallery(DATA_ROOT, gid)
+            store.save_meta(DATA_ROOT, gid, {
+                "title": meta.get("title", ""),
+                "title_jpn": meta.get("title_jpn", ""),
+                "favcat": item.get("favcat", ""),
+                "category": meta.get("category", ""),
+                "filecount": meta.get("filecount", ""),
+                "posted": meta.get("posted", ""),
+                "rating": meta.get("rating", ""),
+                "tags": meta.get("tags", []),
+                "thumb": meta.get("thumb", ""),
+                "source_site": item.get("site", ""),
+                "token": item.get("token", ""),
+            })
+            old_state = store.get_state(DATA_ROOT, gid)
+            if old_state not in ("done", "failed"):
+                store.set_state(DATA_ROOT, gid, "pending")
+
+            if meta.get("thumb") and not store.has_cover(DATA_ROOT, gid):
+                eh_client.download_cover(
+                    meta["thumb"],
+                    store.cover_path(DATA_ROOT, gid),
+                    ex_cookie,
+                    ex_site["host"],
+                )
+
+            if idx % 10 == 0:
+                task_set(count=idx + 1, message=f"入库 {idx + 1}/{len(all_items)}")
+
+        trigger = SYNC_AUTO_FLAG.get() or "manual"
+        trigger_label = {"manual": "手动", "auto": "转存前自动", "scheduled": "定时"}.get(trigger, trigger)
+        sync_history.add("sync", count=len(all_items),
+                         gids=[i["gid"] for i in all_items],
+                         detail=f"抓取收藏夹完成：{len(all_items)} 个画廊",
+                         extra={"trigger": trigger, "trigger_label": trigger_label})
+        SYNC_AUTO_FLAG.set(None)
+        task_set(
+            running=False,
+            count=len(all_items),
+            total=len(all_items),
+            stage="完成", percent=100,
+            message=f"同步完成：{len(all_items)} 个画廊",
+            started_at=None,
+        )
+    except Exception as exc:
+        SYNC_AUTO_FLAG.set(False)
+        task_set(running=False, error=str(exc), message=f"同步失败: {exc}")
+
+
+def probe_load_sites(cfg):
+    """按 SITE_PRESETS 构造站点列表（沿用 probe 的校验规则）"""
+    result = []
+    raw = cfg.get("sites") or {}
+    for key, overrides in raw.items():
+        key = key.lower()
+        if key not in eh_client.SITE_PRESETS:
+            continue
+        if not isinstance(overrides, dict) or overrides.get("enabled") is False:
+            continue
+        preset = eh_client.SITE_PRESETS[key]
+        cookies = overrides.get("cookies") or cfg.get("cookies") or {}
+        missing = [k for k in preset["required"] if not cookies.get(k)]
+        if missing:
+            continue
+        result.append({
+            "key": key,
+            "label": preset["label"],
+            "host": overrides.get("host", preset["host"]),
+            "favorites": overrides.get("favorites", preset["favorites"]),
+            "api": overrides.get("api", preset["api"]),
+            "cookies": cookies,
+        })
+    return result
+
+
+# ---------- OneDrive 转存 ----------
+
+OD_STATE_LOCK = threading.Lock()
+OD_STATES = {}  # OAuth state 防 CSRF，进程内短期保存
+SYNC_AUTO_FLAG = threading.local()  # 标记同步是否由转存自动触发
+
+
+def run_upload(gids):
+    """后台任务：下载画廊 zip → 上传 OneDrive → 删除本地 zip → 更新状态"""
+    try:
+        cfg = load_cfg()
+        od_cfg = cfg.get("onedrive") or {}
+        remote_folder = od_cfg.get("folder", "EH Archive")
+        quality = od_cfg.get("quality", "original")
+        if quality not in ("original", "standard"):
+            quality = "original"
+        min_free_gb = float(cfg.get("min_free_gb", 5))
+        sites = probe_load_sites(cfg)
+        site_map = {s["key"]: s for s in sites}
+
+        total = len(gids)
+        for idx, gid in enumerate(gids):
+            # 磁盘空间保护：低于阈值时停止，防止硬盘写满
+            du = store.disk_usage(DATA_ROOT)
+            if du.get("free_gb") is not None and du["free_gb"] < min_free_gb:
+                store.set_od_state(DATA_ROOT, gid, "failed",
+                                   error=f"磁盘剩余 {du['free_gb']}GB 低于阈值 {min_free_gb}GB，已暂停")
+                task_set(running=False, error="磁盘空间不足", count=idx,
+                         message=f"磁盘剩余 {du['free_gb']}GB < {min_free_gb}GB，任务已停止（后续画廊未处理）",
+                         started_at=None)
+                return
+            meta = store.load_meta(DATA_ROOT, gid) or {}
+            od = meta.get("onedrive") or {}
+            if od.get("state") == "done":
+                continue
+            try:
+                task_set(message=f"转存 {gid}（{idx + 1}/{total}）", count=idx + 1,
+                         total=total, stage="准备", percent=int(idx * 100 / total) if total else 0)
+                store.set_od_state(DATA_ROOT, gid, "uploading")
+
+                site_key = meta.get("source_site", "e")
+                site = site_map.get(site_key) or (sites[0] if sites else None)
+                if not site:
+                    raise RuntimeError("没有可用的 EH 站点配置")
+                cookie_str = eh_client.cookie_header(site["cookies"])
+
+                archive = store.archive_path(DATA_ROOT, gid)
+                if not archive.exists():
+                    def dl_progress(done, allpages):
+                        pct = int(done * 100 / allpages) if allpages else 0
+                        task_set(message=f"{gid} 下载原图 {done}/{allpages}", stage="下载原图",
+                                 percent=int(idx * 100 / total + pct / total) if total else pct)
+                    ok, pages = eh_client.download_gallery(
+                        site, gid, meta.get("token", ""), cookie_str,
+                        archive, quality=quality, progress=dl_progress,
+                    )
+                    task_set(message=f"{gid} 已打包 {ok}/{pages} 张，上传中", stage="打包完成")
+
+                filename = f"{gid}_{meta.get('title', 'gallery')[:60]}.zip".replace("/", "_").replace("\\\\", "_")
+                def up_progress(done, allbytes):
+                    pct = int(done * 100 / allbytes) if allbytes else 0
+                    task_set(message=f"{gid} 上传 {pct}%", stage="上传 OneDrive",
+                             percent=int(idx * 100 / total + pct / total) if total else pct)
+                onedrive.upload_file(str(archive), remote_folder, filename, progress=up_progress)
+
+                # 上传成功后删除本地 zip（封面与元数据保留）
+                archive.unlink(missing_ok=True)
+                store.set_od_state(DATA_ROOT, gid, "done", remote_path=f"{remote_folder}/{filename}")
+            except Exception as exc:
+                store.set_od_state(DATA_ROOT, gid, "failed", error=str(exc))
+                task_set(message=f"{gid} 转存失败: {exc}")
+
+        sync_history.add("upload", count=total, gids=gids,
+                         detail=f"转存到 OneDrive 完成：{total} 个画廊",
+                         extra={"quality": quality, "folder": remote_folder})
+        task_set(running=False, message=f"转存完成：{total} 个画廊", count=total,
+                 total=total, stage="完成", percent=100, started_at=None)
+    except Exception as exc:
+        task_set(running=False, error=str(exc), message=f"转存失败: {exc}")
+
+
+def needs_fresh_sync(cfg):
+    """判断是否需要先抓取收藏夹：本地无数据 或 上次抓取超过 N 小时"""
+    items = store.list_all(DATA_ROOT)
+    if not items:
+        return True, "本地没有收藏数据"
+    latest_sync = sync_history.latest("sync")
+    if not latest_sync:
+        return True, "没有同步历史"
+    max_age_h = float(cfg.get("sync_max_age_hours", 24))
+    age_h = (time.time() - latest_sync["at"]) / 3600
+    if age_h > max_age_h:
+        return True, f"上次抓取在 {age_h:.1f} 小时前（阈值 {max_age_h}h）"
+    return False, ""
+
+
+def run_upload_with_sync(gids):
+    """转存前先检查并自动抓取收藏夹，然后转存（共用同一任务状态）"""
+    cfg = load_cfg()
+    need, reason = needs_fresh_sync(cfg)
+    if need:
+        task_set(message=f"转存前自动抓取收藏夹：{reason}", stage="自动抓取收藏夹")
+        SYNC_AUTO_FLAG.set(True)
+        # 直接调用 run_sync 的核心逻辑（它会更新 TASK 并在完成时设 running=False）
+        # 为避免它重置任务，我们用一个临时快照恢复
+        run_sync()
+        # run_sync 会把 running 设 False，这里恢复以便继续转存
+        with TASK_LOCK:
+            TASK["running"] = True
+            TASK["started_at"] = time.time()
+        # 重新读取需要转存的 gid（新抓取的收藏可能有新画廊）
+        if not gids:
+            gids = [i["gid"] for i in store.list_all(DATA_ROOT)
+                    if (i.get("onedrive") or {}).get("state") not in ("done",)]
+    else:
+        sync_history.add("sync", count=len(store.list_all(DATA_ROOT)),
+                         detail="转存前检查：收藏夹数据新鲜，跳过抓取",
+                         extra={"trigger": "skip", "trigger_label": "跳过"})
+    run_upload(gids)
+
+
+def start_upload(gids):
+    return start_task("upload", lambda: run_upload_with_sync(gids))
+
+
+def run_download_local(gid):
+    """从 OneDrive 下载 zip 到本地，供浏览器取用"""
+    try:
+        meta = store.load_meta(DATA_ROOT, gid) or {}
+        remote = (meta.get("onedrive") or {}).get("remote_path", "")
+        if not remote:
+            raise RuntimeError("没有远端路径")
+        archive = store.archive_path(DATA_ROOT, gid)
+
+        def progress(done, total):
+            pct = int(done * 100 / total) if total else 0
+            task_set(message=f"下载 {gid} 到本地 {pct}%", count=pct)
+
+        onedrive.download_file(remote, archive, progress=progress)
+        sync_history.add("download", count=1, gids=[gid], detail=f"从 OneDrive 下载到本地：{gid}")
+        task_set(running=False, message=f"已下载到本地：{gid}", count=100, started_at=None)
+    except Exception as exc:
+        task_set(running=False, error=str(exc), message=f"下载失败: {exc}")
+
+
+def run_verify():
+    """核对远端：逐一检查标记为 done 的画廊文件是否真在 OneDrive"""
+    try:
+        items = [i for i in store.list_all(DATA_ROOT)
+                 if (i.get("onedrive") or {}).get("state") == "done"]
+        checked, missing, ok = 0, 0, 0
+        for idx, item in enumerate(items):
+            gid = item["gid"]
+            remote = (item.get("onedrive") or {}).get("remote_path", "")
+            task_set(message=f"核对 {gid}（{idx + 1}/{len(items)}）", count=idx + 1)
+            try:
+                info = onedrive.file_info(remote) if remote else None
+            except Exception:
+                info = None  # 查询失败按异常处理，不直接判丢失
+            checked += 1
+            if info is None:
+                missing += 1
+                store.set_od_state(DATA_ROOT, gid, "missing", remote_path=remote,
+                                   error="OneDrive 上未找到文件（可能手动删除或上传未完成）")
+            else:
+                ok += 1
+                # 文件在，确保状态是 done（清除历史错误）
+                cur = (store.load_meta(DATA_ROOT, gid) or {}).get("onedrive", {})
+                if cur.get("state") != "done" or cur.get("error"):
+                    store.set_od_state(DATA_ROOT, gid, "done", remote_path=remote)
+            if idx % 5 == 0:
+                time.sleep(0.2)
+        sync_history.add("verify", count=checked, gids=[i["gid"] for i in items],
+                         detail=f"核对远端：{ok} 正常 / {missing} 缺失",
+                         extra={"ok": ok, "missing": missing})
+        task_set(running=False,
+                 message=f"核对完成：{ok} 个正常，{missing} 个缺失（共 {checked}）",
+                 count=checked, started_at=None)
+    except Exception as exc:
+        task_set(running=False, error=str(exc), message=f"核对失败: {exc}")
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        line = fmt % args
+        # 避免在日志里留下 OAuth 授权码/令牌
+        if "/api/onedrive/callback" in line or "code=" in line:
+            line = re.sub(r"(code|state|code_verifier)=[^&\s]+", r"\1=***", line)
+        if "/api/auth/" in line:
+            line = re.sub(r"(password|setup_token)=[^&\s]+", r"\1=***", line)
+        print(f"[HTTP] {self.address_string()} - {line}")
+
+    def _send(self, status, body, content_type="application/json; charset=utf-8"):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body, ensure_ascii=False, indent=2).encode("utf-8")
+        elif isinstance(body, str):
+            body = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            pass  # 客户端提前断开（如前端超时），忽略即可
+
+    def _json_body(self):
+        length = int(self.headers.get("Content-Length", 0))
+        if not length:
+            return {}
+        try:
+            return json.loads(self.rfile.read(length).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return {}
+
+    def _session_token(self):
+        cookies = self.headers.get("Cookie", "")
+        for part in cookies.split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == auth.COOKIE_NAME:
+                return v
+        return ""
+
+    def _require_auth(self):
+        """未登录返回 False 并已发出 401"""
+        if auth.valid_session(self._session_token()):
+            return True
+        self._send(401, {"error": "未登录", "needs_auth": True})
+        return False
+
+    def _redirect(self, location):
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        query = urllib.parse.parse_qs(parsed.query)
+
+        # 浏览器访问页面根路径时，未登录应跳转登录页而不是返回 JSON
+        if path in ("/", "/index.html") and auth.is_configured():
+            if not auth.valid_session(self._session_token()):
+                return self._redirect("/static/login.html")
+
+        if not auth.is_configured():
+            if path in ("/", "/index.html", "/static/login.html"):
+                return self._redirect("/static/login.html")
+            self._send(503, {"error": "请先初始化登录密码", "needs_setup": True})
+            return
+        if path in ("/api/auth/status", "/static/login.html", "/static/cookie-helper.html", "/static/style.css", "/api/onedrive/callback"):
+            pass  # 登录相关与回调免鉴权
+        elif path.startswith("/static/"):
+            if not self._require_auth():
+                return
+        elif not self._require_auth():
+            return
+
+        if path == "/api/auth/status":
+            return self._send(200, {
+                "logged_in": auth.valid_session(self._session_token()),
+                "configured": True,
+                "username": auth.get_username(),
+            })
+
+        if path == "/api/config":
+            cfg = load_cfg()
+            with SCHED_LOCK:
+                sched_info = {
+                    "enabled": SCHED["enabled"],
+                    "interval_hours": SCHED["interval_hours"],
+                    "last_run": SCHED["last_run"],
+                    "next_run": SCHED["next_run"],
+                }
+            od_cfg = cfg.get("onedrive") or {}
+            _, default_client, _, default_folder = onedrive.get_config(cfg)
+            safe = {
+                "proxy": mask_proxy(cfg.get("proxy", "")),
+                "max_pages": cfg.get("max_pages", 0),
+                "delay": cfg.get("delay", 1.5),
+                "min_free_gb": cfg.get("min_free_gb", 5),
+                "schedule": sched_info,
+                "onedrive": {
+                    "provider": od_cfg.get("provider", "global"),
+                    "client_id": od_cfg.get("client_id", default_client),
+                    "using_public_client": (
+                        not od_cfg.get("client_id")
+                        or od_cfg.get("client_id") == onedrive.RCLONE_CLIENT_ID
+                    ),
+                    "folder": od_cfg.get("folder", default_folder),
+                    "quality": od_cfg.get("quality", "original"),
+                    "redirect_uri": od_cfg.get("redirect_uri", ""),
+                },
+                "sites": {
+                    key: {
+                        "configured": all(
+                            (data.get("cookies", {}).get(k))
+                            for k in eh_client.SITE_PRESETS.get(key, {}).get("required", ())
+                        ),
+                        "cookies": {
+                            k: mask(v)
+                            for k, v in (data.get("cookies", {}) or {}).items()
+                        },
+                    }
+                    for key, data in (cfg.get("sites") or {}).items()
+                },
+            }
+            return self._send(200, safe)
+
+        if path == "/api/galleries":
+            return self._send(200, store.list_all(DATA_ROOT))
+
+        if path == "/api/stats":
+            result = store.stats(DATA_ROOT)
+            result["disk"] = store.disk_usage(DATA_ROOT)
+            result["local_archives_size"] = store.local_archives_size(DATA_ROOT)
+            latest_sync = sync_history.latest("sync")
+            latest_upload = sync_history.latest("upload")
+            result["last_sync"] = (
+                {"at": latest_sync["at"], "time": sync_history.format_time(latest_sync["at"]),
+                 "count": latest_sync.get("count", 0), "detail": latest_sync.get("detail", ""),
+                 "trigger": latest_sync.get("trigger", ""),
+                 "trigger_label": latest_sync.get("trigger_label") or {
+                     "manual": "手动", "auto": "转存前自动",
+                     "scheduled": "定时", "skip": "跳过",
+                 }.get(latest_sync.get("trigger", ""), "")}
+                if latest_sync else None
+            )
+            with SCHED_LOCK:
+                next_run = SCHED["next_run"]
+                sched_enabled = SCHED["enabled"]
+                interval_h = SCHED["interval_hours"]
+            result["scheduler"] = {
+                "enabled": sched_enabled,
+                "interval_hours": interval_h,
+                "next_run": next_run,
+                "next_run_str": sync_history.format_time(next_run) if next_run else "",
+            }
+            result["last_upload"] = (
+                {"at": latest_upload["at"], "time": sync_history.format_time(latest_upload["at"]),
+                 "count": latest_upload.get("count", 0), "detail": latest_upload.get("detail", "")}
+                if latest_upload else None
+            )
+            return self._send(200, result)
+
+        if path == "/api/history":
+            records = sync_history.list_all()
+            for r in records:
+                r["time_str"] = sync_history.format_time(r["at"])
+                if not r.get("trigger_label") and r.get("trigger"):
+                    r["trigger_label"] = {
+                        "manual": "手动", "auto": "转存前自动",
+                        "scheduled": "定时", "skip": "跳过",
+                    }.get(r["trigger"], r["trigger"])
+            return self._send(200, records)
+
+        if path == "/api/task":
+            return self._send(200, task_snapshot())
+
+        if path == "/api/diagnostics":
+            return self._send(200, diagnostics.run_all(load_cfg()))
+
+        if path == "/api/eh/account":
+            site_key = query.get("site", ["e"])[0]
+            if site_key not in ("e", "ex"):
+                site_key = "e"
+            try:
+                return self._send(200, eh_account.get_account_info(load_cfg(), site_key))
+            except Exception as exc:
+                return self._send(500, {"error": str(exc)[:200]})
+
+        if path.startswith("/api/cover/"):
+            gid = path.split("/")[-1]
+            if not gid.isdigit():
+                return self._send(400, {"error": "非法 gid"})
+            cover = store.cover_path(DATA_ROOT, gid)
+            if not cover.exists():
+                return self._send(404, {"error": "封面不存在"})
+            ctype = mimetypes.guess_type(str(cover))[0] or "image/webp"
+            return self._send(200, cover.read_bytes(), ctype)
+
+        if path.startswith("/api/archive/"):
+            gid = path.split("/")[-1]
+            if not gid.isdigit():
+                return self._send(400, {"error": "非法 gid"})
+            archive = store.archive_path(DATA_ROOT, gid)
+            if not archive.exists():
+                return self._send(404, {"error": "本地 zip 不存在，请先点「下载到本地」"})
+            meta = store.load_meta(DATA_ROOT, gid) or {}
+            filename = f"{gid}_{meta.get('title', 'gallery')[:50]}.zip".replace("/", "_").replace("\\\\", "_")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.send_header("Content-Length", str(archive.stat().st_size))
+            self.end_headers()
+            with open(archive, "rb") as f:
+                while True:
+                    chunk = f.read(256 * 1024)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+            return
+
+        if path == "/api/onedrive/auth":
+            cfg = load_cfg()
+            od_cfg = cfg.get("onedrive") or {}
+            provider, client_id, client_secret, folder = onedrive.get_config(cfg)
+            # 用内置公共 client 时，回调必须是它注册的 http://localhost:53682/
+            # 自定义 Azure 应用时可用配置里的 redirect_uri
+            using_public = (
+                not od_cfg.get("client_id")
+                or od_cfg.get("client_id") == onedrive.RCLONE_CLIENT_ID
+            )
+            redirect_uri = (
+                "http://localhost:53682/" if using_public
+                else od_cfg.get("redirect_uri") or "http://localhost:8765/api/onedrive/callback"
+            )
+            state = secrets.token_urlsafe(16)
+            octx = {
+                "state": state, "time": time.time(), "provider": provider,
+                "client_id": client_id, "client_secret": client_secret,
+                "redirect_uri": redirect_uri,
+            }
+            OD_STATES[state] = octx
+            if using_public:
+                ok, msg = oauth_callback.start(octx)
+                if not ok:
+                    OD_STATES.pop(state, None)
+                    return self._send(500, {"error": msg})
+            url = onedrive.auth_url(client_id, redirect_uri, state, provider)
+            return self._send(200, {"url": url, "state": state, "provider": provider})
+
+        if path == "/api/onedrive/callback":
+            code = query.get("code", [""])[0]
+            state = query.get("state", [""])[0]
+            if not code:
+                err = query.get("error_description", ["授权失败"])[0]
+                return self._send(400, f"授权失败：{err}")
+            if state not in OD_STATES:
+                return self._send(400, "state 校验失败，请重新授权")
+            octx = OD_STATES.pop(state)
+            if time.time() - octx["time"] > 600:
+                return self._send(400, "授权请求已过期，请重新发起")
+            try:
+                tokens = onedrive.exchange_code(
+                    code, octx["client_id"], octx["client_secret"],
+                    octx["redirect_uri"], octx["provider"],
+                )
+                if "access_token" not in tokens:
+                    raise RuntimeError(tokens.get("error_description", tokens.get("error", "未知错误")))
+                onedrive.save_tokens(tokens, octx["client_id"], octx["client_secret"], octx["provider"])
+            except Exception as exc:
+                return self._send(500, f"换取令牌失败：{exc}")
+            return self._send(200, """<!DOCTYPE html><html><head><meta charset="utf-8"><title>授权成功</title></head>
+<body style="font-family:sans-serif;text-align:center;padding:60px;background:#0c0e13;color:#eef0f5">
+<h1 style="color:#5ddba0">OneDrive 授权成功</h1><p>可以关闭此窗口，回到归档页面。</p>
+<script>setTimeout(()=>window.close(),2000)</script></body></html>""", "text/html; charset=utf-8")
+
+        if path == "/api/onedrive/status":
+            return self._send(200, onedrive.status())
+
+        if path == "/api/onedrive/folders":
+            folder = query.get("path", [""])[0]
+            try:
+                return self._send(200, onedrive.list_folders(folder))
+            except Exception as exc:
+                return self._send(500, {"error": str(exc)[:200]})
+
+        if path.startswith("/api/onedrive/file/"):
+            gid = path.split("/")[-1]
+            if not gid.isdigit():
+                return self._send(400, {"error": "非法 gid"})
+            meta = store.load_meta(DATA_ROOT, gid) or {}
+            remote = (meta.get("onedrive") or {}).get("remote_path", "")
+            if not remote:
+                return self._send(404, {"error": "该画廊尚未转存"})
+            try:
+                info = onedrive.file_info(remote)
+            except Exception as exc:
+                return self._send(500, {"error": str(exc)[:200]})
+            if not info:
+                return self._send(404, {"error": "OneDrive 上文件不存在（可能被手动删除）"})
+            return self._send(200, {
+                "webUrl": info.get("webUrl", ""),
+                "name": info.get("name", ""),
+                "size": info.get("size", 0),
+            })
+
+        if path in ("/", "/index.html"):
+            index = FRONTEND_DIR / "index.html"
+            if not index.exists():
+                return self._send(404, "前端页面不存在")
+            return self._send(200, index.read_text(encoding="utf-8"), "text/html; charset=utf-8")
+
+        if path == "/static/login.html":
+            login = FRONTEND_DIR / "login.html"
+            if not login.exists():
+                return self._send(404, "登录页不存在")
+            return self._send(200, login.read_text(encoding="utf-8"), "text/html; charset=utf-8")
+
+        if path.startswith("/static/"):
+            name = path[len("/static/"):]
+            target = (FRONTEND_DIR / name).resolve()
+            try:
+                target.relative_to(FRONTEND_DIR.resolve())
+            except ValueError:
+                return self._send(404, "not found")
+            if not target.exists():
+                return self._send(404, "not found")
+            ctype = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+            return self._send(200, target.read_bytes(), ctype)
+
+        return self._send(404, {"error": "not found"})
+
+    def do_POST(self):
+        path = urllib.parse.urlparse(self.path).path
+        body = self._json_body()
+
+        if path in ("/api/auth/setup", "/api/auth/login", "/api/auth/logout"):
+            pass
+        elif not auth.is_configured():
+            self._send(503, {"error": "请先初始化登录密码", "needs_setup": True})
+            return
+        elif not self._require_auth():
+            return
+
+        if path == "/api/auth/setup":
+            if auth.is_configured():
+                return self._send(400, {"error": "账号已初始化"})
+            if not auth.check_setup_token(body.get("setup_token", "")):
+                return self._send(403, {"error": "初始化令牌无效"})
+            username = body.get("username", "").strip()
+            password = body.get("password", "")
+            try:
+                auth.set_password(username, password)
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+            token, expires = auth.create_session()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Set-Cookie", auth.cookie_header(token))
+            self.end_headers()
+            self.wfile.write(json.dumps({"ok": True, "expires_days": 30}).encode())
+            return
+
+        if path == "/api/auth/login":
+            if not auth.verify_password(body.get("username", "").strip(), body.get("password", "")):
+                return self._send(401, {"error": "用户名或密码错误"})
+            token, expires = auth.create_session()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Set-Cookie", auth.cookie_header(token))
+            self.end_headers()
+            self.wfile.write(json.dumps({"ok": True, "expires_days": 30}).encode())
+            return
+
+        if path == "/api/auth/logout":
+            auth.destroy_session(self._session_token())
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Set-Cookie", auth.clear_cookie_header())
+            self.end_headers()
+            self.wfile.write(b'{"ok":true}')
+            return
+
+        if path == "/api/config/cookie":
+            site = body.get("site", "")
+            cookies = body.get("cookies", {})
+            if site not in eh_client.SITE_PRESETS:
+                return self._send(400, {"error": "未知站点"})
+            cfg = load_cfg()
+            cfg.setdefault("sites", {}).setdefault(site, {})["cookies"] = cookies
+            save_cfg(cfg)
+            return self._send(200, {"ok": True, "site": site})
+
+        if path == "/api/sync":
+            ok, snap = start_task("sync", run_sync)
+            if not ok:
+                return self._send(409, {"error": "已有任务在运行", "task": snap})
+            with SCHED_LOCK:
+                SCHED["last_run"] = time.time()
+            return self._send(200, {"ok": True, "task": snap})
+
+        if path == "/api/config/storage":
+            cfg = load_cfg()
+            if "min_free_gb" in body:
+                cfg["min_free_gb"] = max(0.5, float(body["min_free_gb"]))
+            save_cfg(cfg)
+            return self._send(200, {"ok": True, "min_free_gb": cfg["min_free_gb"]})
+
+        if path == "/api/config/schedule":
+            enabled = bool(body.get("enabled", False))
+            interval = float(body.get("interval_hours", 24))
+            interval = max(0.5, min(interval, 720))
+            cfg = load_cfg()
+            cfg["schedule"] = {"enabled": enabled, "interval_hours": interval}
+            save_cfg(cfg)
+            with SCHED_LOCK:
+                SCHED["enabled"] = enabled
+                SCHED["interval_hours"] = interval
+                SCHED["next_run"] = time.time() + interval * 3600 if enabled else None
+            return self._send(200, {
+                "ok": True, "enabled": enabled, "interval_hours": interval,
+                "next_run": SCHED["next_run"],
+            })
+
+        if path == "/api/config/onedrive":
+            cfg = load_cfg()
+            od = dict(cfg.get("onedrive") or {})
+            for key in ("provider", "client_id", "client_secret", "folder", "redirect_uri"):
+                if key in body:
+                    od[key] = body[key]
+            if "quality" in body:
+                q = body["quality"]
+                od["quality"] = q if q in ("original", "standard") else "original"
+            elif "prefer_original" in body:  # 兼容旧配置
+                od["quality"] = "original" if body["prefer_original"] else "standard"
+            cfg["onedrive"] = od
+            save_cfg(cfg)
+            return self._send(200, {"ok": True})
+
+        if path == "/api/onedrive/verify":
+            ok, snap = start_task("verify", run_verify)
+            if not ok:
+                return self._send(409, {"error": "已有任务在运行", "task": snap})
+            return self._send(200, {"ok": True, "task": snap})
+
+        if path == "/api/onedrive/upload-all":
+            status_result = onedrive.status()
+            if not status_result.get("connected"):
+                return self._send(400, {"error": "请先授权 OneDrive"})
+            only_failed = bool(body.get("only_failed", False))
+            gids = []
+            for item in store.list_all(DATA_ROOT):
+                od = item.get("onedrive") or {}
+                if od.get("state") == "done":
+                    continue
+                if only_failed and od.get("state") != "failed":
+                    continue
+                gids.append(item["gid"])
+            if not gids:
+                return self._send(200, {"ok": True, "message": "没有需要转存的画廊", "count": 0})
+            ok, snap = start_upload(gids)
+            if not ok:
+                return self._send(409, {"error": "已有任务在运行", "task": snap})
+            return self._send(200, {"ok": True, "count": len(gids), "task": snap})
+
+        if path.startswith("/api/onedrive/upload/"):
+            gid = path.split("/")[-1]
+            if not gid.isdigit():
+                return self._send(400, {"error": f"非法 gid: {gid[:40]}"})
+            if not store.load_meta(DATA_ROOT, gid):
+                return self._send(404, {"error": "画廊不存在"})
+            status_result = onedrive.status()
+            if not status_result.get("connected"):
+                return self._send(400, {"error": "请先授权 OneDrive"})
+            ok, snap = start_upload([gid])
+            if not ok:
+                return self._send(409, {"error": "已有任务在运行", "task": snap})
+            return self._send(200, {"ok": True, "task": snap})
+
+        if path.startswith("/api/download/"):
+            gid = path.split("/")[-1]
+            if not gid.isdigit():
+                return self._send(400, {"error": "非法 gid"})
+            meta = store.load_meta(DATA_ROOT, gid) or {}
+            od = meta.get("onedrive") or {}
+            if od.get("state") != "done" or not od.get("remote_path"):
+                return self._send(400, {"error": "该画廊尚未转存到 OneDrive"})
+            ok, snap = start_task("download_local", lambda: run_download_local(gid))
+            if not ok:
+                return self._send(409, {"error": "已有任务在运行", "task": snap})
+            return self._send(200, {"ok": True, "task": snap})
+
+        return self._send(404, {"error": "not found"})
+
+
+class DualStackHTTPServer(ThreadingHTTPServer):
+    """同时监听 IPv4 和 IPv6，避免 localhost 解析到 ::1 时连不上"""
+
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+
+def main():
+    host = sys.argv[1] if len(sys.argv) > 1 else "::"
+    port = int(sys.argv[2]) if len(sys.argv) > 2 else 8765
+    init_runtime()
+    init_scheduler()
+    if host in ("::", "*"):
+        # 本机默认：双栈，localhost(::1) 和 127.0.0.1 都能连
+        server = DualStackHTTPServer(("::", port), Handler)
+        shown = "localhost / 127.0.0.1"
+    elif host == "0.0.0.0":
+        # 服务器/Docker：明确 IPv4 通配（容器内 IPv6 常不可用）
+        server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+        shown = "0.0.0.0"
+    else:
+        server = ThreadingHTTPServer((host, port), Handler)
+        shown = host
+    print(f"[启动] 服务地址 http://{shown}:{port}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n[退出] 收到中断")
+        server.shutdown()
+
+
+if __name__ == "__main__":
+    main()

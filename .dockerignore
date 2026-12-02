@@ -1,0 +1,12 @@
+__pycache__/
+**/__pycache__/
+*.pyc
+*.pyo
+data/
+cookies.json
+probe_report.json
+README.md
+.git/
+.gitignore
+*.log
+.DS_Store
