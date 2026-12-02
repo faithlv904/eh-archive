@@ -71,9 +71,24 @@ Cookie 会存到 `data/config.json`，容器重启不丢。
 
 只需备份 `/path/to/eh-archive/data/` 一个目录，里面包含全部配置、Cookie、收藏元数据、封面、OneDrive token、同步历史。
 
-## 用域名访问 + OneDrive 配置
+## 用域名访问 + OneDrive 配置（最省事：token 迁移）
 
-通过 `eh.example.com` 访问时，内置公共凭据**无法用于 OneDrive**（回调会跳到 `localhost:53682`，那是你的设备而非服务器）。应用会自动检测并提示：
+通过 `eh.example.com` 访问时，内置公共凭据**无法用于 OneDrive**（回调会跳到 `localhost:53682`，那是你的设备而非服务器）。有三种办法，**推荐第一种**：
+
+### 方案 A：本机授权一次，token 搬到服务器（推荐，不用注册 Azure）
+
+token 文件是普通 JSON（含 refresh_token + client 信息），**不绑定机器**。
+
+1. 在**本机** `http://localhost:8765` 正常点「连接 OneDrive」完成授权
+2. 设置 → OneDrive → 展开「迁移授权令牌」→ 点「导出本机 token」→ 自动复制到剪贴板
+3. 打开**域名** `https://eh.example.com` → 设置 → OneDrive → 展开「迁移授权令牌」→ 粘贴 → 点「导入 token」
+4. 完成，域名侧 OneDrive 立刻可用（也能上传 `.json` 文件导入）
+
+refresh_token 会自动续期，正常可用几个月到一年。
+
+### 方案 B：注册自己的 Azure 应用（最正规，一劳永逸）
+
+应用会自动检测并提示：
 
 - 打开设置 → OneDrive，会看到红框警告和完整的 Azure 注册步骤
 - 直接点「连接 OneDrive」会弹出明确错误，并自动打开设置页
