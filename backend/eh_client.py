@@ -160,6 +160,42 @@ def get_gallery_page_token(site, gid, token, page, cookie_str):
     return {"original": original, "display": display}
 
 
+def fetch_page_image(site, gid, token, page, cookie_str, quality="standard"):
+    """在线观看：取画廊某一页的图片，返回 (bytes, content_type)。
+
+    用标准画质（额度消耗小）；原图仅在 quality=original 且可用时用。
+    """
+    import urllib.request
+    # token 是画廊 token；需要先从画廊页拿到该页的 ptoken
+    _, gallery_html = probe.http_get(f"{site['host']}/g/{gid}/{token}/", cookie_str, site["host"])
+    pages = parse_gallery_pages(gallery_html)
+    if not pages:
+        raise RuntimeError("未解析到图片页")
+    target = next((p for p in pages if p["page"] == page), None)
+    if not target:
+        raise RuntimeError(f"页码 {page} 超出范围（共 {len(pages)} 页）")
+    info = get_gallery_page_token(site, gid, target["ptoken"], page, cookie_str)
+    img_url = info["original"] if (quality == "original" and info["original"]) else (info["display"] or info["original"])
+    if not img_url:
+        raise RuntimeError("未找到图片地址")
+    req = urllib.request.Request(
+        img_url,
+        headers={"User-Agent": probe.UA, "Cookie": cookie_str, "Referer": site["host"]},
+    )
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        data = resp.read()
+        ctype = resp.headers.get("Content-Type", "")
+    if len(data) < 100:
+        raise RuntimeError("图片内容为空")
+    if "webp" in img_url.lower() or "webp" in ctype:
+        ct = "image/webp"
+    elif "png" in img_url.lower() or "png" in ctype:
+        ct = "image/png"
+    else:
+        ct = "image/jpeg"
+    return data, ct
+
+
 def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original", progress=None):
     """下载整个画廊并打包为 zip，返回 (成功图片数, 总页数)
 

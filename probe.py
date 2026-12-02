@@ -203,6 +203,70 @@ def parse_favorites(html):
     return list(items.values())
 
 
+def parse_favcats(html):
+    """解析收藏页顶部的收藏夹分类列表（含空分类），返回 [{index,name,count}]"""
+    cats = []
+    # <div class="fp" onclick="...favcat=N'"> ... <div ...>N</div> ... <div ...>名称</div>
+    for m in re.finditer(r'<div[^>]*class="fp"[^>]*onclick="[^"]*favcat=(\d+)[^"]*"[^>]*>(.*?)</div>\s*</div>', html, re.S | re.I):
+        idx, block = m.group(1), m.group(2)
+        # 分类名优先取 class="i" 的 title 属性
+        nm = re.search(r'<div[^>]*class="i"[^>]*title="([^"]*)"', block, re.I)
+        if not nm:
+            nm = re.search(r'<div[^>]*title="([^"]*)"[^>]*class="i"', block, re.I)
+        if nm:
+            name = nm.group(1)
+        else:
+            texts = [re.sub(r'<[^>]+>', '', t).strip() for t in re.findall(r'<div[^>]*>(.*?)</div>', block, re.S)]
+            texts = [t for t in texts if t and not t.isdigit()]
+            name = texts[-1] if texts else ""
+        cm = re.search(r'width:30px[^>]*>\s*(\d+)\s*</div>', block, re.S | re.I)
+        if not cm:
+            cm = re.search(r'<div[^>]*>\s*(\d+)\s*</div>', block, re.S | re.I)
+        count = int(cm.group(1)) if cm else 0
+        cats.append({"index": int(idx), "name": name or "(未命名)", "count": count})
+    # 去重并按 index 排序（0=未分类）
+    seen, out = set(), []
+    for c in cats:
+        if c["index"] not in seen:
+            seen.add(c["index"])
+            out.append(c)
+    out.sort(key=lambda x: x["index"])
+    return out
+
+
+def favcat_action(site, cookie_str, gid, action):
+    """对收藏夹执行操作：action='delete' 移除收藏，或 'favN' 移到分类 N。
+
+    EH 收藏页用 POST favform：ddact=<action>&modifygids[]=<gid>
+    返回 (成功, 说明)
+    """
+    import urllib.parse
+    url = site["favorites"]
+    data = urllib.parse.urlencode({
+        "ddact": action,
+        "modifygids[]": str(gid),
+    }).encode("utf-8")
+    req_sym = urllib.request.Request
+    req = req_sym(
+        url,
+        data=data,
+        headers={
+            "User-Agent": UA,
+            "Cookie": cookie_str,
+            "Referer": url,
+            "Content-Type": "application/x-www-form-urlencoded",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+        ok, diag = check_login(body, site["key"])
+        return (True, "操作成功") if ok else (False, diag or "操作后页面异常")
+    except Exception as exc:
+        return False, str(exc)
+
+
 def find_next(html, page, host):
     """优先用 next= 游标，退回 page= 分页"""
     for pattern in NEXT_RES:

@@ -38,6 +38,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import eh_client
+import probe
 import store
 import onedrive
 import auth
@@ -295,6 +296,24 @@ def run_sync():
             cookie_str = eh_client.cookie_header(site["cookies"])
             def progress(page, count):
                 task_set(page=page, count=count, message=f"{site['label']} 抓取第 {page + 1} 页")
+
+            # 顺带解析收藏夹分类（含空分类），存到 data/_favcats.json
+            try:
+                fav_url = site["favorites"] + "?inline_set=dm_e"
+                _, fhtml = probe.http_get(fav_url, cookie_str, site["host"])
+                cats = probe.parse_favcats(fhtml)
+                fc_path = DATA_ROOT / "_favcats.json"
+                all_cats = {}
+                if fc_path.exists():
+                    try:
+                        all_cats = json.loads(fc_path.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        all_cats = {}
+                all_cats[site["key"]] = cats
+                store.atomic_write_json(fc_path, all_cats)
+                print(f"[同步] {site['label']} 分类 {len(cats)} 个")
+            except Exception as exc:
+                print(f"[同步] 分类解析失败（不影响画廊抓取）: {exc}")
 
             items = eh_client.fetch_all_favorites(site, cookie_str, opts, progress=progress)
             for it in items:
@@ -739,6 +758,26 @@ class Handler(BaseHTTPRequestHandler):
             }
             return self._send(200, safe)
 
+        if path == "/api/favcats":
+            fc_path = DATA_ROOT / "_favcats.json"
+            cats = {}
+            if fc_path.exists():
+                try:
+                    cats = json.loads(fc_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    cats = {}
+            # 合并双站分类（按 index+name 去重），附每站的分类名
+            merged = {}
+            for site_key, items in cats.items():
+                for c in items:
+                    idx = c["index"]
+                    if idx not in merged:
+                        merged[idx] = {"index": idx, "name": c["name"], "count": 0, "sites": {}}
+                    merged[idx]["count"] += c.get("count", 0)
+                    merged[idx]["sites"][site_key] = c["name"]
+            return self._send(200, {"categories": sorted(merged.values(), key=lambda x: x["index"]),
+                                    "by_site": cats})
+
         if path == "/api/galleries":
             return self._send(200, store.list_all(DATA_ROOT))
 
@@ -810,6 +849,48 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, {"error": "封面不存在"})
             ctype = mimetypes.guess_type(str(cover))[0] or "image/webp"
             return self._send(200, cover.read_bytes(), ctype)
+
+        if path.startswith("/api/view/"):
+            """在线观看：代理 EH 图片页，带本地缓存（看过的不重复消耗额度）"""
+            parts = path.strip("/").split("/")
+            if len(parts) != 4 or not parts[2].isdigit() or not parts[3].isdigit():
+                return self._send(400, {"error": "非法图片请求"})
+            gid, page = parts[2], int(parts[3])
+            meta = store.load_meta(DATA_ROOT, gid)
+            if not meta:
+                return self._send(404, {"error": "画廊不存在"})
+            cache_dir = DATA_ROOT / "_cache" / gid
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            cache_file = cache_dir / str(page)
+            if cache_file.exists():
+                cached = cache_file.read_bytes()
+                if cached[:4] == b"RIFF" and cached[8:12] == b"WEBP":
+                    ctype = "image/webp"
+                elif cached[:8] == b"\x89PNG\r\n\x1a\n":
+                    ctype = "image/png"
+                else:
+                    ctype = "image/jpeg"
+                return self._send(200, cached, ctype)
+            try:
+                cfg = load_cfg()
+                eh_client.install_proxy(cfg.get("proxy", ""))
+                site_key = meta.get("source_site", "e")
+                site_cfg = (cfg.get("sites") or {}).get(site_key) or {}
+                cookies = site_cfg.get("cookies") or {}
+                site = dict(eh_client.SITE_PRESETS.get(site_key, eh_client.SITE_PRESETS["e"]))
+                site["key"] = site_key
+                site["cookies"] = cookies
+                quality = (cfg.get("onedrive") or {}).get("quality", "standard")
+                if quality not in ("original", "standard"):
+                    quality = "standard"
+                data, ctype = eh_client.fetch_page_image(
+                    site, gid, meta.get("token", ""), page,
+                    eh_client.cookie_header(cookies), quality=quality,
+                )
+                cache_file.write_bytes(data)
+                return self._send(200, data, ctype)
+            except Exception as exc:
+                return self._send(502, {"error": f"取图失败: {exc}"})
 
         if path.startswith("/api/archive/"):
             gid = path.split("/")[-1]
@@ -1135,6 +1216,51 @@ class Handler(BaseHTTPRequestHandler):
                 SCHED["last_run"] = time.time()
             return self._send(200, {"ok": True, "task": snap})
 
+        if path == "/api/favcat/move":
+            """修改 EH 收藏夹分类：把 gid 移到指定分类，或从 EH 移除收藏"""
+            gid = str(body.get("gid", "")).strip()
+            target = body.get("target", "")  # 'fav0'..'fav9' 或 'delete'
+            if not gid.isdigit() or target not in (["delete"] + [f"fav{i}" for i in range(10)]):
+                return self._send(400, {"error": "参数无效"})
+            meta = store.load_meta(DATA_ROOT, gid)
+            if not meta:
+                return self._send(404, {"error": "画廊不存在"})
+            cfg = load_cfg()
+            eh_client.install_proxy(cfg.get("proxy", ""))
+            site_key = meta.get("source_site", "e")
+            site_cfg = (cfg.get("sites") or {}).get(site_key) or {}
+            site = dict(eh_client.SITE_PRESETS.get(site_key, eh_client.SITE_PRESETS["e"]))
+            site["key"] = site_key
+            cookies = site_cfg.get("cookies") or {}
+            ok, msg = probe.favcat_action(site, eh_client.cookie_header(cookies), gid, target)
+            if not ok:
+                return self._send(500, {"error": f"EH 操作失败: {msg}"})
+            # 更新本地记录的分类名
+            if target == "delete":
+                m = store.load_meta(DATA_ROOT, gid) or {}
+                m["favcat"] = ""
+                store.save_meta(DATA_ROOT, gid, m)
+                detail = f"从 EH 移除收藏 {gid}"
+            else:
+                idx = int(target[3:])
+                fc_path = DATA_ROOT / "_favcats.json"
+                name = f"分类 {idx}"
+                if fc_path.exists():
+                    try:
+                        allc = json.loads(fc_path.read_text(encoding="utf-8"))
+                        for c in allc.get(site_key, []):
+                            if c["index"] == idx:
+                                name = c["name"]
+                                break
+                    except (OSError, ValueError):
+                        pass
+                m = store.load_meta(DATA_ROOT, gid) or {}
+                m["favcat"] = name
+                store.save_meta(DATA_ROOT, gid, m)
+                detail = f"移动 {gid} 到收藏夹「{name}」"
+            sync_history.add("favcat", count=1, gids=[gid], detail=detail)
+            return self._send(200, {"ok": True, "detail": detail})
+
         if path == "/api/gallery/delete":
             """取消收藏：删除本地数据 + OneDrive 对应文件（可选）"""
             gid = str(body.get("gid", "")).strip()
@@ -1153,8 +1279,10 @@ class Handler(BaseHTTPRequestHandler):
                     remote_result = onedrive.delete_remote(remote_path)
                 except Exception as exc:
                     return self._send(500, {"error": f"删除 OneDrive 文件失败，已保留本地数据: {exc}"})
-            # 再删本地
+            # 再删本地（含在线观看缓存）
             store.delete_gallery(DATA_ROOT, gid)
+            import shutil
+            shutil.rmtree(DATA_ROOT / "_cache" / gid, ignore_errors=True)
             sync_history.add("delete", count=1, gids=[gid],
                              detail=f"取消收藏 {gid}" + ("（含 OneDrive 文件）" if remote_result else ""))
             return self._send(200, {"ok": True, "gid": gid,

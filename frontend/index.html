@@ -151,6 +151,11 @@
           <div id="modal-tags" class="tags"></div>
         </div>
         <div class="modal-actions">
+          <div class="favcat-move" style="display:flex;gap:8px;align-items:center;width:100%">
+            <select id="sel-favcat" class="sort-select" style="flex:1"><option value="">移动到收藏夹…</option></select>
+            <button id="btn-move-favcat" class="btn btn-small">移动</button>
+          </div>
+          <button id="btn-view-online" class="btn btn-primary">▶ 在线观看</button>
           <button id="btn-od-upload-one" class="btn btn-primary">☁ 转存到 OneDrive</button>
           <button id="btn-od-open" class="btn" style="display:none">↗ 打开 OneDrive 文件</button>
           <button id="btn-download-local" class="btn">
@@ -305,6 +310,23 @@
 </div>
 
 <!-- 手动粘贴授权码（域名访问 + 内置公共凭据） -->
+<div id="viewer" class="viewer hidden">
+  <div class="viewer-bar">
+    <button id="viewer-back" class="btn btn-small">← 返回</button>
+    <span id="viewer-title" class="viewer-title"></span>
+    <span id="viewer-page" class="viewer-page muted"></span>
+    <button id="viewer-close" class="viewer-x">×</button>
+  </div>
+  <div class="viewer-stage">
+    <img id="viewer-img" src="" alt="">
+    <div id="viewer-loading" class="viewer-loading hidden">加载中…</div>
+  </div>
+  <div class="viewer-controls">
+    <button id="viewer-prev" class="btn">← 上一页</button>
+    <button id="viewer-next" class="btn">下一页 →</button>
+  </div>
+</div>
+
 <div id="od-manual-modal" class="modal hidden">
   <div class="modal-backdrop" onclick="closeManualOAuth()"></div>
   <div class="modal-card" style="width:min(680px,94vw)">

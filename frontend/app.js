@@ -248,6 +248,7 @@ function openModal(gid) {
   $('#link-origin').href = `https://${host}/g/${g.gid}/${g.token || ''}/`;
   $('#btn-download-local').dataset.gid = g.gid;
   $('#btn-od-upload-one').dataset.gid = g.gid;
+  $('#btn-view-online').dataset.gid = g.gid;
   $('#btn-delete-gallery').dataset.gid = g.gid;
   $('#btn-delete-gallery').dataset.remote = odState === 'done' ? '1' : '';
   $('#btn-delete-gallery').textContent = odState === 'done' ? '取消收藏（含云端文件）' : '取消收藏';
@@ -870,6 +871,89 @@ async function deleteGallery() {
   finally { btn.disabled = false; }
 }
 $('#btn-delete-gallery').addEventListener('click', deleteGallery);
+
+// ---- 在线观看 ----
+let viewerState = { gid: null, page: 1, total: 0, title: '' };
+function openViewer(gid, title, pages) {
+  viewerState = { gid, page: 1, total: pages || 0, title };
+  $('#viewer-title').textContent = title;
+  $('#viewer').classList.remove('hidden');
+  loadViewerPage();
+}
+function closeViewer() { $('#viewer').classList.add('hidden'); $('#viewer-img').src = ''; }
+function loadViewerPage() {
+  const { gid, page, total } = viewerState;
+  $('#viewer-page').textContent = total ? `${page} / ${total}` : `第 ${page} 页`;
+  $('#viewer-prev').disabled = page <= 1;
+  $('#viewer-next').disabled = !!total && page >= total;
+  $('#viewer-loading').classList.remove('hidden');
+  const img = $('#viewer-img');
+  img.style.opacity = '0.4';
+  img.onload = () => { img.style.opacity = '1'; $('#viewer-loading').classList.add('hidden'); };
+  img.onerror = () => { $('#viewer-loading').textContent = '加载失败（可能是额度受限或网络问题）'; img.style.opacity = '1'; };
+  img.src = `/api/view/${gid}/${page}?t=${Date.now()}`;
+}
+function viewerGo(delta) {
+  const p = viewerState.page + delta;
+  if (p < 1 || (viewerState.total && p > viewerState.total)) return;
+  viewerState.page = p;
+  loadViewerPage();
+}
+$('#btn-view-online').addEventListener('click', () => {
+  const g = state.all.find(x => x.gid === $('#btn-view-online').dataset.gid);
+  if (!g) return;
+  closeModal();
+  openViewer(g.gid, g.title || g.title_jpn || `gid ${g.gid}`, g.filecount || 0);
+});
+async function loadFavcats() {
+  try {
+    const d = await api('/api/favcats');
+    const sel = $('#sel-favcat');
+    const cur = sel.value;
+    sel.innerHTML = '<option value="">移动到收藏夹…</option>' +
+      d.categories.map(c => `<option value="fav${c.index}">${escapeHtml(c.name)}${c.count ? ` (${c.count})` : ''}</option>`).join('') +
+      '<option value="delete">— 从 EH 移除收藏 —</option>';
+    sel.value = cur;
+  } catch (_) {}
+}
+$('#btn-move-favcat').addEventListener('click', async () => {
+  const target = $('#sel-favcat').value;
+  const gid = $('#btn-view-online').dataset.gid;
+  if (!target) { toast('请先选择目标收藏夹'); return; }
+  if (!gid) return;
+  if (target === 'delete' && !confirm(`确定从 EH 收藏中移除 ${gid} 吗？\n（本地数据保留，可用「取消收藏」彻底删除）`)) return;
+  const btn = $('#btn-move-favcat');
+  btn.disabled = true;
+  try {
+    const res = await api('/api/favcat/move', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ gid, target }),
+    });
+    toast(res.detail || '已移动');
+    await loadGalleries();
+    closeModal();
+  } catch (err) { toast(`操作失败：${err.message}`); }
+  finally { btn.disabled = false; }
+});
+
+$('#viewer-back').addEventListener('click', closeViewer);
+$('#viewer-close').addEventListener('click', closeViewer);
+$('#viewer-prev').addEventListener('click', () => viewerGo(-1));
+$('#viewer-next').addEventListener('click', () => viewerGo(1));
+document.addEventListener('keydown', (e) => {
+  if ($('#viewer').classList.contains('hidden')) return;
+  if (e.key === 'ArrowLeft') viewerGo(-1);
+  if (e.key === 'ArrowRight') viewerGo(1);
+  if (e.key === 'Escape') closeViewer();
+});
+let touchX = null;
+$('#viewer-stage').addEventListener('touchstart', (e) => { touchX = e.touches[0].clientX; }, {passive:true});
+$('#viewer-stage').addEventListener('touchend', (e) => {
+  if (touchX === null) return;
+  const dx = e.changedTouches[0].clientX - touchX;
+  if (Math.abs(dx) > 50) viewerGo(dx < 0 ? 1 : -1);
+  touchX = null;
+}, {passive:true});
 $('#task-dismiss').addEventListener('click', () => $('#taskbar').classList.add('hidden'));
 async function odOpen() {
   const gid = $('#btn-od-open').dataset.gid;
@@ -933,3 +1017,4 @@ autoFetchEhQuota();
 if (ehQuotaTimer) clearInterval(ehQuotaTimer);
 ehQuotaTimer = setInterval(autoFetchEhQuota, 10 * 60 * 1000);
 api('/api/task').then((t) => { if (t.running) { $('#taskbar').classList.remove('hidden'); updateTaskBar(t); pollTask(); } }).catch(() => {});
+loadFavcats();
