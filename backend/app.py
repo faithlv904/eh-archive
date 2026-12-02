@@ -1017,14 +1017,29 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/onedrive/manual-code":
             """域名访问 + 公共凭据：粘贴浏览器地址栏里的回调 URL/授权码换取令牌"""
             pasted = str(body.get("code", "")).strip()
-            # 支持粘贴整段回调 URL：http://localhost:53682/?code=...&state=...
+            # 兼容所有粘贴格式：
+            #   ① 整段 URL: http://localhost:53682/?code=xxx&state=yyy
+            #   ② 查询串:   code=xxx&state=yyy
+            #   ③ 无前缀:   xxx&state=yyy （用户从地址栏只复制了参数部分）
+            #   ④ 纯 code:  xxx
             if "://" in pasted:
                 parsed_paste = urllib.parse.urlparse(pasted)
-                q = urllib.parse.parse_qs(parsed_paste.query)
-                if q.get("code"):
-                    pasted = q["code"][0]
-                if q.get("state") and not body.get("state"):
-                    body["state"] = q["state"][0]
+                query_str = parsed_paste.query
+            else:
+                query_str = pasted
+            parsed_q = urllib.parse.parse_qs(query_str)
+            if parsed_q.get("code"):
+                # 标准格式：code=xxx&state=yyy（含完整 URL 或查询串）
+                pasted = parsed_q["code"][0]
+            elif "&state=" in pasted:
+                # 用户只复制了参数部分：xxx&state=yyy（code 本身可能含 =，不能简单按 = 切）
+                parts = pasted.split("&state=", 1)
+                pasted = parts[0].lstrip("?")
+                parsed_q["state"] = [parts[1]]
+            # 否则视为纯 code（微软 code 可能含 = 或 ~，原样保留）
+            # 粘贴内容里的 state 是微软回调真实返回的，优先于前端记录的
+            if parsed_q.get("state"):
+                body["state"] = parsed_q["state"][0]
             state = str(body.get("state", "")).strip()
             if not pasted:
                 return self._send(400, {"error": "授权码为空，请复制地址栏中 code= 后面的内容"})
