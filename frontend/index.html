@@ -231,22 +231,39 @@
         <div id="folder-list" class="folder-list"></div>
         <button id="folder-select" class="btn btn-small btn-primary">选择当前目录</button>
       </div>
-      <label>回调地址（可选，留空自动生成）</label>
-      <input id="cfg-od-redirect" type="text" placeholder="留空自动使用当前地址">
+      <!-- 访问模式提示：域名访问 + 公共凭据时，OAuth 会失败 -->
+      <div id="od-mode-warning" class="od-warning hidden">
+        <div class="od-warning-title">⚠ 域名访问需要注册 Azure 应用</div>
+        <div id="od-mode-detail"></div>
+      </div>
       <label>下载画质</label>
       <select id="cfg-od-quality" class="sort-select" style="width:100%;margin-bottom:10px">
         <option value="original">原图（额度消耗大：10 × MB）</option>
         <option value="standard">标准画质（1280x，额度消耗小）</option>
       </select>
       <p class="hint">你的 EH 额度是 IP 制且当前可能受限。批量转存建议用标准画质，省额度；单本收藏想要高清再选原图。</p>
-      <details class="advanced">
-        <summary>高级：自定义 Azure 应用（可选）</summary>
+      <details class="advanced" id="od-advanced" open>
+        <summary>凭据模式（本机访问可跳过，域名访问必填）</summary>
+        <div class="od-mode-info" id="od-mode-info"></div>
         <label>应用 ID (client_id)</label>
-        <input id="cfg-od-client" type="text" placeholder="留空使用内置公共凭据">
+        <input id="cfg-od-client" type="text" placeholder="留空=内置公共凭据（仅 localhost 可用）">
         <label>客户端密钥 (client_secret)</label>
-        <input id="cfg-od-secret" type="password" placeholder="留空使用内置公共凭据">
+        <input id="cfg-od-secret" type="password" placeholder="留空=内置公共凭据">
+        <label>回调地址 (redirect_uri)</label>
+        <input id="cfg-od-redirect" type="text" placeholder="域名访问必填：https://eh.example.com/api/onedrive/callback">
+        <div class="od-setup-steps">
+          <b>域名访问注册步骤（约 5 分钟）：</b>
+          <ol>
+            <li>打开 <a href="https://portal.azure.com/#blade/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" target="_blank">Azure 门户 → 应用注册</a>，点「新注册」</li>
+            <li>名称随意（如 eh-archive），账户类型选「任何组织和个人 Microsoft 账户」</li>
+            <li>重定向 URI 选 <b>Web</b>，填：<code id="od-callback-example">https://eh.example.com/api/onedrive/callback</code>（改成你的域名）</li>
+            <li>「证书和密码」→ 新建客户端密码，复制其<b>值</b>（只显示一次）</li>
+            <li>「API 权限」→ Microsoft Graph → 委托权限 → 勾选 <code>User.Read</code>、<code>Files.ReadWrite.All</code></li>
+            <li>把「应用程序(客户端) ID」和上一步的密码值填到上面两栏，回调地址填第 3 步的地址，保存</li>
+          </ol>
+        </div>
       </details>
-      <p class="hint" id="od-hint">默认使用内置凭据，点顶部「连接 OneDrive」→ 微软登录页登录 → 同意授权即可，不用注册 Azure 应用。</p>
+      <p class="hint" id="od-hint"></p>
     </section>
 
     <div class="drawer-footer">

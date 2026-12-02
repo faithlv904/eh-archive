@@ -783,10 +783,26 @@ class Handler(BaseHTTPRequestHandler):
                 not od_cfg.get("client_id")
                 or od_cfg.get("client_id") == onedrive.RCLONE_CLIENT_ID
             )
-            redirect_uri = (
-                "http://localhost:53682/" if using_public
-                else od_cfg.get("redirect_uri") or "http://localhost:8765/api/onedrive/callback"
-            )
+            host_header = self.headers.get("Host", "")
+            host = host_header.split(":")[0].lower()
+            is_local = host in ("localhost", "127.0.0.1", "::1", "")
+            # 域名访问 + 公共凭据：回调会跳到用户设备的 localhost:53682，必然失败
+            if using_public and not is_local:
+                return self._send(400, {
+                    "error": "域名访问不能使用内置公共凭据（回调会跳到 localhost:53682）。"
+                             "请在设置→OneDrive 注册并填写自己的 Azure 应用，"
+                             f"回调地址填 https://{host_header}/api/onedrive/callback",
+                    "need_azure_app": True,
+                    "recommended_redirect": f"https://{host_header}/api/onedrive/callback",
+                })
+            if using_public:
+                redirect_uri = "http://localhost:53682/"
+            else:
+                # 自定义应用：优先配置里的；没填则按当前访问域名自动生成
+                redirect_uri = od_cfg.get("redirect_uri") or (
+                    f"https://{host_header}/api/onedrive/callback"
+                    if not is_local else "http://localhost:8765/api/onedrive/callback"
+                )
             state = secrets.token_urlsafe(16)
             octx = {
                 "state": state, "time": time.time(), "provider": provider,
@@ -830,6 +846,27 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/onedrive/status":
             return self._send(200, onedrive.status())
+
+        if path == "/api/onedrive/mode":
+            """检测当前访问模式：本机 vs 域名；公共凭据 vs 自定义"""
+            cfg = load_cfg()
+            od_cfg = cfg.get("onedrive") or {}
+            using_public = (
+                not od_cfg.get("client_id")
+                or od_cfg.get("client_id") == onedrive.RCLONE_CLIENT_ID
+            )
+            host_header = self.headers.get("Host", "")
+            host = host_header.split(":")[0].lower()
+            is_local = host in ("localhost", "127.0.0.1", "::1", "")
+            public_callback = f"{'https' if not is_local else 'http'}://{host_header}/api/onedrive/callback"
+            return self._send(200, {
+                "is_local": is_local,
+                "host": host_header,
+                "using_public": using_public,
+                "public_callback": public_callback,
+                "needs_azure_app": (not is_local) and using_public,
+                "recommended_redirect": public_callback,
+            })
 
         if path == "/api/onedrive/folders":
             folder = query.get("path", [""])[0]

@@ -43,8 +43,11 @@ async function api(url, options = {}) {
   }
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
-    try { msg = (await res.json()).error || msg; } catch (_) {}
-    throw new Error(msg);
+    let body = {};
+    try { body = await res.json(); msg = body.error || msg; } catch (_) {}
+    const err = new Error(msg);
+    Object.assign(err, body);  // 保留 need_azure_app / recommended_redirect 等字段
+    throw err;
   }
   const ct = res.headers.get('content-type') || '';
   return ct.includes('json') ? res.json() : res.text();
@@ -287,8 +290,33 @@ async function openSettings() {
     $('#cfg-od-redirect').value = od.redirect_uri || '';
     $('#cfg-od-quality').value = od.quality || 'original';
     $('#od-hint').textContent = od.provider === 'cn'
-      ? '世纪互联只支持组织账号。可留空使用内置凭据，或填自己的 Azure 应用。'
-      : '默认使用内置凭据，点顶部「连接 OneDrive」→ 微软登录页登录 → 同意授权即可，不用注册 Azure 应用。';
+      ? '世纪互联只支持组织账号。需要填自己的 Azure 应用。'
+      : '';
+    // 检测访问模式：域名 + 公共凭据 → 提示注册 Azure 应用
+    try {
+      const mode = await api('/api/onedrive/mode');
+      const warn = $('#od-mode-warning');
+      const info = $('#od-mode-info');
+      $('#od-callback-example').textContent = mode.recommended_redirect;
+      $('#cfg-od-redirect').placeholder = mode.is_local
+        ? '本机访问可留空（公共凭据自动用 localhost:53682）'
+        : mode.recommended_redirect;
+      if (mode.needs_azure_app) {
+        warn.classList.remove('hidden');
+        $('#od-mode-detail').innerHTML =
+          `你正在通过 <b>${escapeHtml(mode.host)}</b> 访问（非本机）。内置公共凭据的回调是 <code>http://localhost:53682/</code>，会跳回你自己的设备而不是服务器，<b>授权必然失败</b>。<br>` +
+          `请在下方填写自己的 Azure 应用，回调地址填：<code>${escapeHtml(mode.recommended_redirect)}</code>`;
+        info.innerHTML = '<span class="warn">当前模式：域名访问 + 公共凭据（不可用）→ 必须填自己的 Azure 应用</span>';
+      } else if (mode.is_local) {
+        warn.classList.add('hidden');
+        info.innerHTML = '<span class="muted">当前模式：本机访问 → 可直接用内置公共凭据，不用注册 Azure 应用。</span>';
+        $('#od-hint').textContent = '本机访问：直接点顶部「连接 OneDrive」→ 微软登录 → 同意即可，无需注册 Azure 应用。';
+      } else {
+        warn.classList.add('hidden');
+        info.innerHTML = '<span class="muted">当前模式：域名访问 + 自定义 Azure 应用，配置正确。</span>';
+        $('#od-hint').textContent = '已配置自定义应用，可正常使用 OneDrive。';
+      }
+    } catch (_) {}
     const required = {
       e: ['ipb_member_id', 'ipb_pass_hash', 'star'],
       ex: ['ipb_member_id', 'ipb_pass_hash', 'igneous', 'star'],
@@ -687,7 +715,15 @@ async function odAuth() {
         toast('授权超时，请重试');
       }
     }, 1500);
-  } catch (err) { toast(`授权失败：${err.message}`); }
+  } catch (err) {
+    if (err.need_azure_app) {
+      toast('域名访问需先注册 Azure 应用，已打开设置');
+      openSettings();
+      $('#od-advanced').open = true;
+    } else {
+      toast(`授权失败：${err.message}`);
+    }
+  }
 }
 
 async function odUploadAll() {

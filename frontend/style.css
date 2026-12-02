@@ -498,3 +498,23 @@ details.advanced[open] summary:before { content: '▾ '; }
 }
 .quota-detail-btn:hover { text-decoration: underline; }
 .hero-actions { margin-top: 10px; }
+
+.od-warning {
+  padding: 14px; margin-bottom: 16px; border-radius: 10px;
+  background: rgba(227,75,74,.08); border: 1px solid rgba(227,75,74,.25);
+  font-size: 12px; line-height: 1.7; color: var(--text-2);
+}
+.od-warning-title { font-weight: 600; color: var(--danger); margin-bottom: 6px; }
+.od-warning code, .od-setup-steps code {
+  padding: 1px 5px; border-radius: 4px; background: var(--bg-2);
+  font: 11px ui-monospace, monospace; color: var(--accent);
+  word-break: break-all;
+}
+.od-mode-info { font-size: 12px; margin-bottom: 12px; padding: 8px 10px; background: var(--bg-2); border-radius: 8px; }
+.od-setup-steps {
+  margin-top: 14px; padding: 12px 14px; border-radius: 9px;
+  background: var(--bg-2); border: 1px solid var(--border);
+  font-size: 11px; line-height: 1.8; color: var(--text-2);
+}
+.od-setup-steps ol { margin: 8px 0 0; padding-left: 20px; }
+.od-setup-steps a { color: var(--accent); }
