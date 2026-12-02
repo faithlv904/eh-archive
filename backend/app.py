@@ -162,6 +162,29 @@ def init_runtime():
         print(f"[初始化] 也可读取文件 data/.setup_token")
         print(f"[初始化] 或在编排里配置 EH_USER / EH_PASSWORD 环境变量")
         print(f"{'=' * 56}\n")
+    # 定期自动刷新 OneDrive token（守护线程，随进程退出）
+    threading.Thread(target=token_refresh_loop, daemon=True).start()
+
+
+def token_refresh_loop():
+    """定期刷新 OneDrive token，保持 refresh_token 活跃（避免长期不用失效）"""
+    interval = 6 * 3600  # 每 6 小时尝试一次
+    while True:
+        time.sleep(interval)
+        try:
+            data = onedrive.load_tokens()
+            if not data:
+                continue
+            # 只剩 30 分钟有效期时才主动刷新，避免无谓请求
+            if data.get("expires_at", 0) - time.time() > 1800:
+                continue
+            tok, err = onedrive.get_access_token()
+            if err:
+                print(f"[Token] 自动刷新失败: {err}")
+            else:
+                print("[Token] 已自动刷新 OneDrive 令牌")
+        except Exception as exc:
+            print(f"[Token] 自动刷新异常: {exc}")
 
 
 def task_set(**kwargs):
@@ -517,8 +540,36 @@ def run_download_local(gid):
 
 
 def run_verify():
-    """核对远端：逐一检查标记为 done 的画廊文件是否真在 OneDrive"""
+    """核对远端（双向）：
+    1) 本地标 done 的 → 检查 OneDrive 上是否真在
+    2) OneDrive 上有的 → 反向对齐本地未标 done 的（如手动上传过的）
+    """
     try:
+        cfg = load_cfg()
+        remote_folder = (cfg.get("onedrive") or {}).get("folder", "EH Archive")
+        # ---- 反向对齐：扫描远端文件，按文件名里的 gid 匹配本地 ----
+        aligned, scanned = 0, 0
+        try:
+            remote_files = onedrive.list_files(remote_folder).get("files", [])
+            scanned = len(remote_files)
+            local_items = {i["gid"]: i for i in store.list_all(DATA_ROOT)}
+            for rf in remote_files:
+                m = re.match(r"^(\d+)_", rf["name"])
+                if not m:
+                    continue
+                gid = m.group(1)
+                if gid not in local_items:
+                    continue  # 远端有但本地无记录，跳过（不凭空建数据）
+                cur = (local_items[gid].get("onedrive") or {}).get("state")
+                if cur == "done":
+                    continue
+                store.set_od_state(DATA_ROOT, gid, "done", remote_path=rf["path"])
+                aligned += 1
+            if aligned:
+                print(f"[核对] 反向对齐 {aligned} 个（远端已存在但本地未标记）")
+        except Exception as exc:
+            print(f"[核对] 远端扫描失败（跳过反向对齐）: {exc}")
+
         items = [i for i in store.list_all(DATA_ROOT)
                  if (i.get("onedrive") or {}).get("state") == "done"]
         checked, missing, ok = 0, 0, 0
@@ -544,11 +595,12 @@ def run_verify():
             if idx % 5 == 0:
                 time.sleep(0.2)
         sync_history.add("verify", count=checked, gids=[i["gid"] for i in items],
-                         detail=f"核对远端：{ok} 正常 / {missing} 缺失",
-                         extra={"ok": ok, "missing": missing})
-        task_set(running=False,
-                 message=f"核对完成：{ok} 个正常，{missing} 个缺失（共 {checked}）",
-                 count=checked, started_at=None)
+                         detail=f"核对远端：{ok} 正常 / {missing} 缺失 / {aligned} 个已对齐",
+                         extra={"ok": ok, "missing": missing, "aligned": aligned, "scanned": scanned})
+        msg = f"核对完成：{ok} 个正常，{missing} 个缺失（共 {checked}）"
+        if aligned:
+            msg += f"，新对齐 {aligned} 个远端已有文件"
+        task_set(running=False, message=msg, count=checked, started_at=None)
     except Exception as exc:
         task_set(running=False, error=str(exc), message=f"核对失败: {exc}")
 
@@ -1082,6 +1134,31 @@ class Handler(BaseHTTPRequestHandler):
             with SCHED_LOCK:
                 SCHED["last_run"] = time.time()
             return self._send(200, {"ok": True, "task": snap})
+
+        if path == "/api/gallery/delete":
+            """取消收藏：删除本地数据 + OneDrive 对应文件（可选）"""
+            gid = str(body.get("gid", "")).strip()
+            if not gid.isdigit():
+                return self._send(400, {"error": "非法 gid"})
+            if not store.load_meta(DATA_ROOT, gid):
+                return self._send(404, {"error": "画廊不存在"})
+            delete_remote = bool(body.get("delete_remote", True))
+            remote_result = None
+            meta = store.load_meta(DATA_ROOT, gid) or {}
+            od = meta.get("onedrive") or {}
+            remote_path = od.get("remote_path", "")
+            # 先删远端（失败则保留本地，避免数据两失）
+            if delete_remote and od.get("state") == "done" and remote_path:
+                try:
+                    remote_result = onedrive.delete_remote(remote_path)
+                except Exception as exc:
+                    return self._send(500, {"error": f"删除 OneDrive 文件失败，已保留本地数据: {exc}"})
+            # 再删本地
+            store.delete_gallery(DATA_ROOT, gid)
+            sync_history.add("delete", count=1, gids=[gid],
+                             detail=f"取消收藏 {gid}" + ("（含 OneDrive 文件）" if remote_result else ""))
+            return self._send(200, {"ok": True, "gid": gid,
+                                    "remote_deleted": bool(remote_result)})
 
         if path == "/api/config/basic":
             cfg = load_cfg()

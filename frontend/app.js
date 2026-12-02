@@ -248,6 +248,9 @@ function openModal(gid) {
   $('#link-origin').href = `https://${host}/g/${g.gid}/${g.token || ''}/`;
   $('#btn-download-local').dataset.gid = g.gid;
   $('#btn-od-upload-one').dataset.gid = g.gid;
+  $('#btn-delete-gallery').dataset.gid = g.gid;
+  $('#btn-delete-gallery').dataset.remote = odState === 'done' ? '1' : '';
+  $('#btn-delete-gallery').textContent = odState === 'done' ? '取消收藏（含云端文件）' : '取消收藏';
   // 已转存的不允许重复提交
   $('#btn-od-upload-one').disabled = odState === 'done';
   $('#btn-od-upload-one').textContent = odState === 'done'
@@ -844,6 +847,29 @@ $('#btn-od-auth').addEventListener('click', odAuth);
 $('#od-manual-submit').addEventListener('click', submitManualOAuth);
 $('#btn-od-upload-all').addEventListener('click', odUploadAll);
 $('#btn-od-upload-one').addEventListener('click', odUploadOne);
+
+async function deleteGallery() {
+  const gid = $('#btn-delete-gallery').dataset.gid;
+  if (!gid) return;
+  const hasRemote = $('#btn-delete-gallery').dataset.remote === '1';
+  const msg = hasRemote
+    ? `确定取消收藏 ${gid} 吗？\n\n将同时删除：\n• 本地元数据、封面、zip\n• OneDrive 上对应的 zip 文件\n\n此操作不可恢复。`
+    : `确定取消收藏 ${gid} 吗？\n\n将删除本地元数据、封面、zip。此操作不可恢复。`;
+  if (!confirm(msg)) return;
+  const btn = $('#btn-delete-gallery');
+  btn.disabled = true;
+  try {
+    const res = await api('/api/gallery/delete', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ gid, delete_remote: hasRemote }),
+    });
+    closeModal();
+    toast(`已取消收藏 ${gid}${res.remote_deleted ? '（含云端文件）' : ''}`);
+    await loadGalleries();
+  } catch (err) { toast(`删除失败：${err.message}`); }
+  finally { btn.disabled = false; }
+}
+$('#btn-delete-gallery').addEventListener('click', deleteGallery);
 $('#task-dismiss').addEventListener('click', () => $('#taskbar').classList.add('hidden'));
 async function odOpen() {
   const gid = $('#btn-od-open').dataset.gid;

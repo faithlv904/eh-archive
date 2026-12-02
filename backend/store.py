@@ -152,6 +152,16 @@ def list_all(data_root):
     return result
 
 
+def delete_gallery(data_root, gid):
+    """彻底删除一个画廊的本地数据（目录、元数据、封面、zip、state）"""
+    import shutil
+    d = gallery_dir(data_root, str(gid))
+    if d.is_dir():
+        shutil.rmtree(d)
+        return True
+    return False
+
+
 def archive_path(data_root, gid):
     """本地暂存 zip 的路径（上传 OneDrive 成功后删除）"""
     return gallery_dir(data_root, gid) / "archive.zip"

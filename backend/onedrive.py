@@ -353,6 +353,24 @@ def delete_remote(remote_path):
         return False
 
 
+def list_files(path=""):
+    """列出 OneDrive 指定路径下的文件（含 name/size/webUrl），用于反向核对"""
+    token, err = get_access_token()
+    if err:
+        raise RuntimeError(err)
+    graph = _graph_base()
+    rel = urllib.parse.quote(path.strip("/"))
+    url = f"{graph}/me/drive/root:/{rel}:/children" if rel else f"{graph}/me/drive/root/children"
+    _, body = _graph_request("GET", url, token, timeout=60)
+    data = json.loads(body.decode("utf-8", errors="replace"))
+    files = [
+        {"name": it["name"], "size": it.get("size", 0),
+         "webUrl": it.get("webUrl", ""), "path": (path.strip("/") + "/" + it["name"]).strip("/")}
+        for it in data.get("value", []) if "file" in it
+    ]
+    return {"path": path, "files": files}
+
+
 def list_folders(path=""):
     """列出 OneDrive 指定路径下的文件夹，供设置页选择"""
     token, err = get_access_token()
