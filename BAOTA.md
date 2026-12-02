@@ -70,3 +70,21 @@ Cookie 会存到 `data/config.json`，容器重启不丢。
 ## 数据说明
 
 只需备份 `/path/to/eh-archive/data/` 一个目录，里面包含全部配置、Cookie、收藏元数据、封面、OneDrive token、同步历史。
+
+## 用域名访问 + OneDrive 配置
+
+通过 `eh.example.com` 访问时，内置公共凭据**无法用于 OneDrive**（回调会跳到 `localhost:53682`，那是你的设备而非服务器）。应用会自动检测并提示：
+
+- 打开设置 → OneDrive，会看到红框警告和完整的 Azure 注册步骤
+- 直接点「连接 OneDrive」会弹出明确错误，并自动打开设置页
+
+注册步骤（摘要）：
+
+1. https://portal.azure.com → Microsoft Entra ID → 应用注册 → 新注册
+2. 名称随意，账户类型选「任何组织和个人 Microsoft 账户」
+3. 重定向 URI：**Web** → `https://eh.example.com/api/onedrive/callback`
+4. 证书和密码 → 新建客户端密码，复制**值**
+5. API 权限 → Microsoft Graph → 委托权限 → `User.Read` + `Files.ReadWrite.All`
+6. 把应用 ID、密码值、回调地址填到设置页对应三栏，保存
+
+**只抓取收藏夹、看封面不需要这些**——只有用 OneDrive 转存时才需要。
