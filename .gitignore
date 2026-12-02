@@ -1,0 +1,29 @@
+# 敏感凭证（绝对不能提交）
+cookies.json
+data/.onedrive_token.json
+data/.auth.json
+data/.setup_token
+data/.sync_history.json
+*.token.json
+.setup_token
+
+# 数据目录：全部运行时数据，绝不 git（Docker/应用会自动 mkdir）
+data/
+
+# 验证报告（含你的收藏标题）
+probe_report.json
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+
+# 日志与临时文件
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+
+# Docker 构建产物
+*.tar

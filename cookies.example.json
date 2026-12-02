@@ -1,0 +1,29 @@
+{
+  "max_pages": 2,
+  "delay": 1.5,
+  "sample_size": 5,
+  "dump_html": false,
+  "sites": {
+    "e": {
+      "cookies": {
+        "ipb_member_id": "表站会员ID（数字）",
+        "ipb_pass_hash": "表站登录哈希（32位）",
+        "star": "捐赠会员用，非捐赠留空"
+      }
+    },
+    "ex": {
+      "cookies": {
+        "ipb_member_id": "里站会员ID（通常与表站相同）",
+        "ipb_pass_hash": "里站登录哈希（通常与表站相同）",
+        "igneous": "里站必需：从 exhentai.org 页面 Cookie 复制",
+        "star": "捐赠会员用，非捐赠留空"
+      }
+    }
+  },
+  "proxy": "",
+  "onedrive": {
+    "client_id": "b15665d9-eda6-4092-8539-0eec376afd59",
+    "client_secret": "(rclone 公共凭据，已内置)",
+    "provider": "global"
+  }
+}

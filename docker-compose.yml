@@ -1,0 +1,23 @@
+# 服务器部署：直接从 GHCR 拉镜像（推荐），无需本地构建
+#   IMAGE=ghcr.io/OWNER/eh-archive:latest docker compose up -d
+# 本地开发/自建：去掉 image 行的注释、删掉 pull_policy 行，用 build: .
+services:
+  eh-archive:
+    image: ${IMAGE:-ghcr.io/OWNER/eh-archive:latest}
+    pull_policy: always          # 每次 up 都拉最新镜像（自动更新）
+    container_name: eh-archive
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8765}:8765"
+    volumes:
+      # Cookie 配置与数据持久化；设置页需要写 cookies.json，故不能只读
+      - ./cookies.json:/app/cookies.json
+      - ./data:/app/data
+    environment:
+      - TZ=Asia/Shanghai
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/api/auth/status', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s

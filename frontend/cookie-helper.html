@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Cookie 获取助手</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+body { display: grid; place-items: center; min-height: 100vh; padding: 20px; }
+.helper-card {
+  width: min(680px, 96vw); padding: 32px;
+  background: var(--surface); border: 1px solid var(--border-light);
+  border-radius: 18px; box-shadow: var(--shadow);
+}
+.helper-card h1 { margin: 0 0 6px; font-size: 20px; }
+.helper-card .sub { color: var(--muted); font-size: 12px; margin-bottom: 24px; }
+.step {
+  padding: 16px; margin-bottom: 12px; border-radius: 12px;
+  background: var(--bg-2); border: 1px solid var(--border);
+}
+.step-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.step-num {
+  width: 24px; height: 24px; border-radius: 50%; flex-shrink: 0;
+  display: grid; place-items: center; font-size: 12px; font-weight: 600;
+  background: var(--accent); color: #0b1020;
+}
+.step-title { font-size: 14px; font-weight: 600; }
+.step p { margin: 0; font-size: 12px; color: var(--text-2); line-height: 1.6; }
+.bookmark-link {
+  display: inline-block; padding: 9px 16px; margin-top: 10px;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  color: #fff; border-radius: 9px; text-decoration: none; font-size: 13px; font-weight: 600;
+  cursor: grab;
+}
+.bookmark-link:active { cursor: grabbing; }
+.code {
+  display: block; padding: 10px 12px; margin-top: 8px;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+  font: 11px/1.5 ui-monospace, monospace; color: var(--text-2);
+  word-break: break-all; user-select: all;
+}
+.warn { color: var(--warning); }
+.tip { font-size: 11px; color: var(--muted); margin-top: 20px; line-height: 1.6; }
+</style>
+</head>
+<body>
+<div class="ambient"></div>
+<div class="helper-card">
+  <div class="modal-eyebrow">COOKIE HELPER</div>
+  <h1>快速获取 EH Cookie</h1>
+  <div class="sub">不用 F12 手动找，一个书签搞定</div>
+
+  <div class="step">
+    <div class="step-head"><span class="step-num">1</span><span class="step-title">把下面两个书签拖到浏览器书签栏</span></div>
+    <p>分别在 <b>表站 e-hentai.org</b> 和 <b>里站 exhentai.org</b> 登录状态下使用。拖到书签栏后，浏览器地址栏下方会出现书签。</p>
+    <a class="bookmark-link" id="bm-e" href="#">📋 复制表站 Cookie</a>
+    <a class="bookmark-link" id="bm-ex" href="#" style="margin-left:8px">📋 复制里站 Cookie</a>
+    <p class="warn" style="margin-top:8px">如果看不到书签栏：Chrome/Edge 按 Ctrl+Shift+B 显示。</p>
+  </div>
+
+  <div class="step">
+    <div class="step-head"><span class="step-num">2</span><span class="step-title">登录 EH 后，点对应书签</span></div>
+    <p>打开 e-hentai.org（或 exhentai.org），确认已登录，然后点书签栏里的"复制 Cookie"——Cookie 会自动复制到剪贴板。</p>
+  </div>
+
+  <div class="step">
+    <div class="step-head"><span class="step-num">3</span><span class="step-title">粘回设置页</span></div>
+    <p>回到归档页面 → 设置 → EH Cookie，把剪贴板内容粘进去。可以整段粘贴（逗号/分号/换行都支持），也可以只粘单个值。</p>
+  </div>
+
+  <div class="tip">
+    <b>原理</b>：书签是一段 JavaScript，在你自己的浏览器里、EH 域名下运行，读取 <code>document.cookie</code> 并复制。Cookie 不会发给任何第三方。<br>
+    <b>注意</b>：如果某个 Cookie 带 HttpOnly 标志（JS 读不到），书签名可能复制不全——这种情况下仍需 F12 → Application → Cookies 手动复制那一项。
+  </div>
+</div>
+<script>
+// 书签小工具：读取 document.cookie，挑选 EH 关键字段，格式化后复制
+function makeBookmark(site) {
+  const js = `javascript:(function(){var c=document.cookie.split('; ').reduce(function(a,p){var i=p.indexOf('=');if(i>0)a[p.slice(0,i)]=p.slice(i+1);return a},{});var keys=['ipb_member_id','ipb_pass_hash','igneous','star'];var out=keys.filter(function(k){return c[k]}).map(function(k){return k+'='+c[k]}).join('; ');if(!out){alert('没读到 Cookie，请确认已登录 ${site}');return}if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(out).then(function(){alert('Cookie 已复制到剪贴板\\n\\n'+out)})()}else{var t=document.createElement('textarea');t.value=out;document.body.appendChild(t);t.select();document.execCommand('copy');document.body.removeChild(t);alert('Cookie 已复制')}})();`;
+  return js;
+}
+document.getElementById('bm-e').href = makeBookmark('e-hentai.org');
+document.getElementById('bm-ex').href = makeBookmark('exhentai.org');
+</script>
+</body>
+</html>

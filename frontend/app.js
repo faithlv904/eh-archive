@@ -1,0 +1,777 @@
+/* EH 收藏归档前端：原生 JS，无框架依赖。
+   数据策略：后端一次性返回所有 meta.json，前端建内存索引，搜索/筛选全在本地。 */
+
+// 全局错误兜底：脚本任何未捕获错误都显示在页面上，避免静默失效
+window.addEventListener('error', (e) => {
+  const box = document.getElementById('js-error');
+  if (!box) return;
+  box.textContent = `脚本错误：${e.message}（${e.filename?.split('/').pop() || ''}:${e.lineno}）`;
+  box.classList.remove('hidden');
+});
+
+const state = {
+  all: [], filtered: [], categories: new Map(),
+  activeCategory: null, query: '', sort: 'gid',
+  config: null, taskTimer: null, loading: true,
+  odStatus: null,
+};
+
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => Array.from(document.querySelectorAll(s));
+
+function escapeHtml(s) {
+  return String(s || '').replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[c]);
+}
+
+async function api(url, options = {}) {
+  // 网络层失败（Failed to fetch，常见于 localhost 被代理间歇拦截）自动重试
+  let res = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      res = await fetch(url, options);
+      break;
+    } catch (err) {
+      if (attempt === 2) throw err;
+      await new Promise(r => setTimeout(r, 400 * (attempt + 1)));
+    }
+  }
+  if (res.status === 401 || res.status === 503) {
+    location.replace('/static/login.html');
+    throw new Error('需要登录');
+  }
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try { msg = (await res.json()).error || msg; } catch (_) {}
+    throw new Error(msg);
+  }
+  const ct = res.headers.get('content-type') || '';
+  return ct.includes('json') ? res.json() : res.text();
+}
+
+let toastTimer;
+function toast(msg) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add('hidden'), 2600);
+}
+
+async function loadGalleries() {
+  state.loading = true;
+  showSkeleton();
+  try {
+    const [items, stats, od] = await Promise.all([
+      api('/api/galleries'), api('/api/stats'), api('/api/onedrive/status')
+    ]);
+    state.all = items;
+    state.odStatus = od;
+    buildIndex();
+    updateStats(stats);
+    updateOdBanner(od, stats);
+    showDiskInfo(stats);
+    updateLastSync(stats);
+    state.loading = false;
+    applyFilters();
+  } catch (err) {
+    state.loading = false;
+    $('#skeleton-grid').classList.add('hidden');
+    $('#empty-title').textContent = '加载失败';
+    $('#empty-desc').textContent =
+      err.message === 'Failed to fetch'
+        ? '浏览器无法连接服务。点右上角 ⚕ 诊断按钮查看具体原因（常见：localhost 被代理拦截）'
+        : err.message;
+    $('#empty-action').classList.add('hidden');
+    $('#empty-retry').style.display = 'inline-block';
+    $('#empty').classList.remove('hidden');
+  }
+}
+
+function buildIndex() {
+  state.categories = new Map();
+  state.all.forEach((g) => {
+    const c = g.favcat || '未分类';
+    state.categories.set(c, (state.categories.get(c) || 0) + 1);
+  });
+  renderCategoryFilters();
+}
+
+function updateStats(stats) {
+  $('#stat-total').textContent = stats.total;
+  $('#stat-cover').textContent = stats.with_cover;
+  $('#stat-cat').textContent = Object.keys(stats.by_category || {}).length;
+  const byOd = stats.by_onedrive || {};
+  $('#stat-od').textContent = byOd.done || 0;
+}
+
+function updateOdBanner(od, stats) {
+  const banner = $('#od-banner');
+  banner.classList.toggle('connected', !!od.connected);
+  $('#od-dot').style.background = od.connected ? 'var(--success)' : '';
+  $('#od-banner-title').textContent = od.connected
+    ? 'OneDrive 已连接' : 'OneDrive 未连接';
+  const byOd = stats?.by_onedrive || {};
+  const done = byOd.done || 0, failed = byOd.failed || 0;
+  $('#od-banner-sub').textContent = od.connected
+    ? `已转存 ${done} 个${failed ? ` · ${failed} 个失败` : ''} · 转存=下载原图打包上传云端，完成后删本地 zip`
+    : '① 先抓取收藏夹 → ② 再连接这里转存到云端';
+  $('#btn-od-auth').style.display = od.connected ? 'none' : '';
+  $('#btn-od-upload-all').style.display = od.connected ? '' : 'none';
+  $('#btn-od-verify').style.display = od.connected ? '' : 'none';
+}
+
+function renderCategoryFilters() {
+  const box = $('#category-filters');
+  const cats = Array.from(state.categories.entries()).sort((a, b) => b[1] - a[1]);
+  const total = state.all.length;
+  box.innerHTML =
+    `<button class="chip ${state.activeCategory === null ? 'active' : ''}" data-cat="">全部<span class="chip-count">${total}</span></button>` +
+    cats.map(([c, n]) =>
+      `<button class="chip ${state.activeCategory === c ? 'active' : ''}" data-cat="${escapeHtml(c)}">${escapeHtml(c)}<span class="chip-count">${n}</span></button>`
+    ).join('');
+  $$('.chip').forEach((btn) => {
+    btn.onclick = () => {
+      state.activeCategory = btn.dataset.cat || null;
+      renderCategoryFilters();
+      applyFilters();
+    };
+  });
+}
+
+function applyFilters() {
+  const q = state.query.trim().toLowerCase();
+  state.filtered = state.all.filter((g) => {
+    if (state.activeCategory && (g.favcat || '未分类') !== state.activeCategory) return false;
+    if (!q) return true;
+    const haystack = [g.title, g.title_jpn, g.favcat, g.category, (g.tags || []).join(' ')]
+      .join(' ').toLowerCase();
+    return haystack.includes(q);
+  });
+  const sorters = {
+    gid: (a, b) => Number(b.gid) - Number(a.gid),
+    title: (a, b) => (a.title || '').localeCompare(b.title || ''),
+    posted: (a, b) => Number(b.posted || 0) - Number(a.posted || 0),
+    pages: (a, b) => Number(b.filecount || 0) - Number(a.filecount || 0),
+  };
+  state.filtered.sort(sorters[state.sort] || sorters.gid);
+  render();
+}
+
+function showSkeleton() {
+  $('#gallery-grid').innerHTML = '';
+  $('#empty').classList.add('hidden');
+  const skel = $('#skeleton-grid');
+  skel.innerHTML = Array.from({ length: 8 }, () =>
+    `<div class="skeleton-card"><div class="skeleton-media skeleton"></div><div class="skeleton-line skeleton" style="width:85%"></div><div class="skeleton-line skeleton" style="width:55%"></div></div>`
+  ).join('');
+  skel.classList.remove('hidden');
+}
+
+function render() {
+  $('#skeleton-grid').classList.add('hidden');
+  $('#result-count').textContent = `${state.filtered.length} / ${state.all.length} 个画廊`;
+  const grid = $('#gallery-grid');
+  if (!state.filtered.length) {
+    grid.innerHTML = '';
+    $('#empty-title').textContent = state.query ? '没有匹配的结果' : '还没有数据';
+    $('#empty-desc').textContent = state.query ? '试试换个关键词' : '点右上角「同步收藏」开始归档';
+    $('#empty-action').classList.toggle('hidden', !!state.query);
+    $('#empty').classList.remove('hidden');
+    return;
+  }
+  $('#empty').classList.add('hidden');
+  grid.innerHTML = state.filtered.map((g) => {
+    const media = g.has_cover
+      ? `<img class="card-cover" src="/api/cover/${g.gid}" alt="" loading="lazy">`
+      : `<div class="card-placeholder">NO COVER</div>`;
+    const badge = g.state === 'failed'
+      ? '<span class="card-badge failed">失败</span>'
+      : g.state === 'done'
+        ? '<span class="card-badge done">已归档</span>'
+        : '';
+    const site = g.source_site === 'ex'
+      ? '<span class="card-site ex">里站</span>'
+      : '<span class="card-site">表站</span>';
+    const odState = (g.onedrive || {}).state;
+    const odBadge = odState === 'done'
+      ? '<span class="card-od">☁ 已转存</span>'
+      : odState === 'failed'
+        ? '<span class="card-badge od-failed">转存失败</span>'
+        : odState === 'uploading'
+          ? '<span class="card-badge" style="color:var(--warning)">上传中</span>'
+          : '';
+    return `<article class="card" data-gid="${g.gid}">
+      <div class="card-media">${media}${badge}${site}${odBadge}</div>
+      <div class="card-body">
+        <div class="card-title">${escapeHtml(g.title || g.title_jpn || `gid ${g.gid}`)}</div>
+        <div class="card-meta">
+          <span class="cat-tag">${escapeHtml(g.favcat || '未分类')}</span>
+          <span class="page-count">${g.filecount || '?'} 页</span>
+        </div>
+      </div>
+    </article>`;
+  }).join('');
+  $$('.card').forEach((card) => { card.onclick = () => openModal(card.dataset.gid); });
+}
+
+function openModal(gid) {
+  const g = state.all.find((x) => x.gid === gid);
+  if (!g) return;
+  const hasCover = !!g.has_cover;
+  $('#modal-cover').classList.toggle('hidden', !hasCover);
+  $('#modal-cover-missing').classList.toggle('hidden', hasCover);
+  if (hasCover) $('#modal-cover').src = `/api/cover/${g.gid}`;
+  $('#modal-title').textContent = g.title || g.title_jpn || `gid ${g.gid}`;
+  $('#modal-title-jpn').textContent = g.title_jpn && g.title_jpn !== g.title ? g.title_jpn : '';
+  const odState = (g.onedrive || {}).state;
+  const meta = [
+    ['分类', g.favcat || '未分类'],
+    ['站点', g.source_site === 'ex' ? '里站 ExHentai' : '表站 E-Hentai'],
+    ['页数', g.filecount || '?'],
+    ['评分', g.rating || '—'],
+    ['状态', g.state || 'pending'],
+    ['OneDrive', ({ done: '已转存', failed: '转存失败', uploading: '上传中', pending: '未转存' })[odState] || '未转存'],
+    ['GID', g.gid],
+  ];
+  $('#modal-meta').innerHTML = meta.map(([k, v]) =>
+    `<div class="meta-item"><div class="meta-key">${k}</div><div class="meta-val">${escapeHtml(v)}</div></div>`
+  ).join('');
+  $('#modal-tags').innerHTML = (g.tags || []).slice(0, 40).map(
+    (t) => `<span class="tag">${escapeHtml(t)}</span>`
+  ).join('') || '<span class="muted">无标签</span>';
+  const host = g.source_site === 'ex' ? 'exhentai.org' : 'e-hentai.org';
+  $('#link-origin').href = `https://${host}/g/${g.gid}/${g.token || ''}/`;
+  $('#btn-download-local').dataset.gid = g.gid;
+  $('#btn-od-upload-one').dataset.gid = g.gid;
+  // 已转存的不允许重复提交
+  $('#btn-od-upload-one').disabled = odState === 'done';
+  $('#btn-od-upload-one').textContent = odState === 'done'
+    ? '☁ 已转存' : '☁ 转存到 OneDrive';
+  // 打开 OneDrive 文件按钮：done/missing 时显示
+  const openBtn = $('#btn-od-open');
+  openBtn.style.display = (odState === 'done' || odState === 'missing') ? '' : 'none';
+  openBtn.dataset.gid = g.gid;
+  openBtn.textContent = odState === 'missing' ? '⚠ 检查 OneDrive 文件' : '↗ 打开 OneDrive 文件';
+  $('#modal').classList.remove('hidden');
+  document.body.style.overflow = 'hidden';
+}
+
+function closeModal() {
+  $('#modal').classList.add('hidden');
+  document.body.style.overflow = '';
+}
+
+async function openSettings() {
+  try {
+    state.config = await api('/api/config');
+    $('#cfg-proxy').value = state.config.proxy || '';
+    $('#cfg-delay').value = state.config.delay ?? 1.5;
+    const sched = state.config.schedule || {};
+    $('#cfg-sched-enabled').checked = !!sched.enabled;
+    $('#cfg-sched-hours').value = sched.interval_hours ?? 24;
+    $('#cfg-next-sync').textContent = sched.enabled && sched.next_run
+      ? `下次同步：${new Date(sched.next_run * 1000).toLocaleString('zh-CN')}`
+      : '定时同步未开启';
+    $('#cfg-min-free').value = state.config.min_free_gb ?? 5;
+    if (sched.next_run) {
+      $('#sched-hint').textContent = `下次同步：${new Date(sched.next_run * 1000).toLocaleString('zh-CN')}`;
+    }
+    const od = state.config.onedrive || {};
+    $('#cfg-od-provider').value = od.provider || 'global';
+    $('#cfg-od-client').value = od.using_public_client ? '' : (od.client_id || '');
+    $('#cfg-od-secret').value = '';
+    $('#cfg-od-secret').placeholder = od.using_public_client ? '留空使用内置公共凭据' : '已保存，留空不修改';
+    $('#cfg-od-folder').value = od.folder || 'EH Archive';
+    $('#cfg-od-redirect').value = od.redirect_uri || '';
+    $('#cfg-od-quality').value = od.quality || 'original';
+    $('#od-hint').textContent = od.provider === 'cn'
+      ? '世纪互联只支持组织账号。可留空使用内置凭据，或填自己的 Azure 应用。'
+      : '默认使用内置凭据，点顶部「连接 OneDrive」→ 微软登录页登录 → 同意授权即可，不用注册 Azure 应用。';
+    const required = {
+      e: ['ipb_member_id', 'ipb_pass_hash', 'star'],
+      ex: ['ipb_member_id', 'ipb_pass_hash', 'igneous', 'star'],
+    };
+    $('#cookie-forms').innerHTML = Object.keys(required).map((site) => {
+      const existing = state.config.sites?.[site]?.cookies || {};
+      return `<div class="site-block"><h4>${site === 'ex' ? '里站 EXHENTAI' : '表站 E-HENTAI'}</h4>` +
+        required[site].map((k) =>
+          `<label>${k}</label><input type="password" id="cookie-${site}-${k}" value="${escapeHtml(existing[k] || '')}" placeholder="${existing[k] ? '已保存，留空不修改' : ''}" autocomplete="off">`
+        ).join('') + `</div>`;
+    }).join('');
+    $('#settings').classList.remove('hidden');
+    document.body.style.overflow = 'hidden';
+  } catch (err) { toast(`读取配置失败：${err.message}`); }
+}
+
+function closeSettings() {
+  $('#settings').classList.add('hidden');
+  document.body.style.overflow = '';
+}
+
+async function saveSettings() {
+  const status = $('#save-status');
+  status.textContent = '保存中…';
+  try {
+    for (const site of ['e', 'ex']) {
+      const cookies = {};
+      // 支持整段粘贴：任一个输入框里出现 k=v; k2=v2 格式时先解析
+      const parsed = {};
+      ['ipb_member_id', 'ipb_pass_hash', 'igneous', 'star'].forEach((k) => {
+        const input = $(`#cookie-${site}-${k}`);
+        const v = input?.value.trim() || '';
+        if (!v) return;
+        if (/[=;]/.test(v)) {
+          v.split(/[;\n]+/).forEach(part => {
+            const [key, ...rest] = part.trim().split('=');
+            const kk = key.trim();
+            if (kk && rest.length && ['ipb_member_id','ipb_pass_hash','igneous','star'].includes(kk)) {
+              parsed[kk] = rest.join('=').trim();
+            }
+          });
+        }
+      });
+      Object.assign(cookies, parsed);
+      ['ipb_member_id', 'ipb_pass_hash', 'igneous', 'star'].forEach((k) => {
+        const input = $(`#cookie-${site}-${k}`);
+        const v = input?.value.trim() || '';
+        if (v && !/[=;]/.test(v) && !v.includes('*')) cookies[k] = v;
+      });
+      if (Object.keys(cookies).length) {
+        await api('/api/config/cookie', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ site, cookies }),
+        });
+      }
+    }
+    await api('/api/config/schedule', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        enabled: $('#cfg-sched-enabled').checked,
+        interval_hours: Number($('#cfg-sched-hours').value) || 24,
+      }),
+    });
+    await api('/api/config/storage', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ min_free_gb: Number($('#cfg-min-free').value) || 5 }),
+    });
+    const odBody = {
+      provider: $('#cfg-od-provider').value,
+      folder: $('#cfg-od-folder').value.trim() || 'EH Archive',
+      redirect_uri: $('#cfg-od-redirect').value.trim(),
+      quality: $('#cfg-od-quality').value,
+    };
+    if ($('#cfg-od-client').value.trim()) odBody.client_id = $('#cfg-od-client').value.trim();
+    if ($('#cfg-od-secret').value.trim()) odBody.client_secret = $('#cfg-od-secret').value.trim();
+    await api('/api/config/onedrive', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(odBody),
+    });
+    status.textContent = '已保存';
+    toast('设置已保存（代理需改 cookies.json 后重启）');
+  } catch (err) {
+    status.textContent = '保存失败';
+    toast(`保存失败：${err.message}`);
+  }
+}
+
+async function startSync() {
+  try {
+    const res = await api('/api/sync', { method: 'POST' });
+    if (res.task) updateTaskBar(res.task);
+    $('#taskbar').classList.remove('hidden');
+    toast('同步任务已启动');
+    pollTask();
+  } catch (err) { toast(`启动失败：${err.message}`); }
+}
+
+function updateTaskBar(t) {
+  $('#task-message').textContent = t.error ? `失败：${t.error}` : (t.message || '处理中…');
+  $('#task-stage').textContent = t.stage ? `[${t.stage}]` : '';
+  $('#task-count').textContent = t.total ? `${t.count || 0}/${t.total}` : (t.count ? `${t.count} 个` : '');
+  $('#task-pct').textContent = t.percent ? `${t.percent}%` : '';
+  $('#btn-sync').disabled = !!t.running;
+  $('#task-bar').style.width = `${Math.max(0, Math.min(100, t.percent || 0))}%`;
+}
+
+function pollTask() {
+  if (state.taskTimer) clearInterval(state.taskTimer);
+  state.taskTimer = setInterval(async () => {
+    try {
+      const t = await api('/api/task');
+      updateTaskBar(t);
+      if (!t.running) {
+        clearInterval(state.taskTimer);
+        state.taskTimer = null;
+        $('#task-bar').style.width = '100%';
+        setTimeout(() => $('#taskbar').classList.add('hidden'), 2000);
+        await loadGalleries();
+        toast(t.error ? '同步失败' : '同步完成');
+      }
+    } catch (_) {}
+  }, 1500);
+}
+
+async function downloadLocal() {
+  const gid = $('#btn-download-local').dataset.gid;
+  try {
+    const res = await api(`/api/download/${gid}`, {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}',
+    });
+    closeModal();
+    $('#taskbar').classList.remove('hidden');
+    toast('开始从 OneDrive 下载到本地');
+    pollDownload(gid);
+  } catch (err) { toast(`下载失败：${err.message}`); }
+}
+
+function pollDownload(gid) {
+  if (state.taskTimer) clearInterval(state.taskTimer);
+  let tries = 0;
+  state.taskTimer = setInterval(async () => {
+    try {
+      const t = await api('/api/task');
+      updateTaskBar(t);
+      if (!t.running) {
+        clearInterval(state.taskTimer);
+        state.taskTimer = null;
+        if (t.error) {
+          toast(`下载失败：${t.error}`);
+        } else {
+          toast('下载完成，已开始浏览器下载');
+          const a = document.createElement('a');
+          a.href = `/api/archive/${gid}`;
+          a.download = '';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+        }
+        loadGalleries();
+      }
+      if (++tries > 300) { clearInterval(state.taskTimer); state.taskTimer = null; }
+    } catch (_) {}
+  }, 1000);
+}
+
+async function openDiag() {
+  $('#diag-modal').classList.remove('hidden');
+  document.body.style.overflow = 'hidden';
+  await runDiag();
+}
+
+function closeDiag() {
+  $('#diag-modal').classList.add('hidden');
+  document.body.style.overflow = '';
+}
+
+async function runDiag() {
+  const content = $('#diag-content');
+  content.innerHTML = '<div class="muted" style="padding:30px;text-align:center">检测中，正在访问 EH 站点确认状态…</div>';
+  $('#diag-summary').innerHTML = '';
+  try {
+    const data = await api('/api/diagnostics');
+    const s = data.summary || {};
+    $('#diag-summary').innerHTML = `
+      <div class="diag-count ok"><div class="num">${s.ok || 0}</div><div class="lbl">正常</div></div>
+      <div class="diag-count warn"><div class="num">${s.warn || 0}</div><div class="lbl">需注意</div></div>
+      <div class="diag-count error"><div class="num">${s.error || 0}</div><div class="lbl">异常</div></div>`;
+    const icons = { ok: '✓', warn: '!', error: '×', skip: '—' };
+    content.innerHTML = (data.sections || []).map(sec => `
+      <div class="diag-section">
+        <div class="diag-section-title">${escapeHtml(sec.section)}</div>
+        ${(sec.items || []).map(it => `
+          <div class="diag-item ${it.status}">
+            <div class="diag-icon">${icons[it.status] || '·'}</div>
+            <div class="diag-item-body">
+              <div class="diag-item-name">${escapeHtml(it.name)}</div>
+              <div class="diag-item-detail">${escapeHtml(it.detail)}</div>
+              ${it.hint ? `<div class="diag-item-hint">↳ ${escapeHtml(it.hint)}</div>` : ''}
+            </div>
+          </div>`).join('')}
+      </div>`).join('');
+  } catch (err) {
+    content.innerHTML = `<div class="diag-item error"><div class="diag-icon">×</div><div class="diag-item-body">
+      <div class="diag-item-name">诊断请求失败</div><div class="diag-item-detail">${escapeHtml(err.message)}</div>
+      <div class="diag-item-hint">如果显示 Failed to fetch，检查浏览器是否把 localhost 走了代理</div>
+    </div></div>`;
+  }
+}
+
+// ---- OneDrive 文件夹浏览器 ----
+let folderPath = '';
+async function browseFolders(path) {
+  folderPath = path || '';
+  $('#folder-current').textContent = '/' + folderPath;
+  const list = $('#folder-list');
+  list.innerHTML = '<div class="folder-empty">加载中…</div>';
+  try {
+    const data = await api('/api/onedrive/folders?path=' + encodeURIComponent(folderPath));
+    if (!data.folders?.length) {
+      list.innerHTML = '<div class="folder-empty">此目录没有子文件夹</div>';
+      return;
+    }
+    list.innerHTML = data.folders.map(f =>
+      `<div class="folder-item" data-path="${escapeHtml(f.path)}">▸ ${escapeHtml(f.name)}</div>`
+    ).join('');
+    $$('.folder-item').forEach(el => {
+      el.onclick = () => {
+        $$('.folder-item').forEach(x => x.classList.remove('selected'));
+        el.classList.add('selected');
+        $('#cfg-od-folder').value = el.dataset.path;
+      };
+      el.ondblclick = () => browseFolders(el.dataset.path);
+    });
+  } catch (err) {
+    list.innerHTML = `<div class="folder-empty">加载失败：${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function odVerify() {
+  try {
+    const res = await api('/api/onedrive/verify', {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}',
+    });
+    if (res.task) updateTaskBar(res.task);
+    $('#taskbar').classList.remove('hidden');
+    toast('开始核对远端文件');
+    pollTask();
+  } catch (err) { toast(`核对失败：${err.message}`); }
+}
+
+function showDiskInfo(stats) {
+  const d = stats.disk || {};
+  if (d.free_gb == null) { $('#disk-info').textContent = '无法读取磁盘信息'; return; }
+  $('#disk-info').innerHTML =
+    `磁盘剩余 <b style="color:var(--text)">${d.free_gb} GB</b> / ${d.total_gb} GB（已用 ${d.used_pct}%）　本地 zip ${stats.local_archives_size || '0 B'}` +
+    `<div class="disk-bar"><div class="disk-bar-fill" style="width:${d.used_pct}%"></div></div>`;
+}
+
+function updateLastSync(stats) {
+  const el = $('#last-sync-info');
+  const s = stats.last_sync, u = stats.last_upload;
+  if (!s && !u) { el.textContent = '还没有同步记录'; return; }
+  const parts = [];
+  if (s) parts.push(`① 抓取收藏夹：${s.time} · ${s.count} 个${s.trigger_label ? `（${s.trigger_label}）` : ''}`);
+  if (u) parts.push(`② 转存 OneDrive：${u.time} · ${u.count} 个`);
+  const sched = stats.scheduler;
+  if (sched?.enabled && sched.next_run_str) {
+    parts.push(`⏰ 下次定时同步：${sched.next_run_str}（每 ${sched.interval_hours} 小时）`);
+  }
+  el.innerHTML = parts.map(p => `<div>${escapeHtml(p)}</div>`).join('');
+}
+
+async function showHistory() {
+  $('#history-modal').classList.remove('hidden');
+  const body = $('#history-body');
+  body.innerHTML = '<div class="muted">加载中…</div>';
+  try {
+    const records = await api('/api/history');
+    const labels = { sync: '① 抓取收藏夹', upload: '② 转存 OneDrive', download: '下载到本地', verify: '核对远端' };
+    if (!records.length) { body.innerHTML = '<div class="muted">还没有记录</div>'; return; }
+    body.innerHTML = records.slice(0, 30).map(r =>
+      `<div class="diag-item ok" style="margin-bottom:6px">
+        <div class="diag-icon">${r.action === 'sync' ? '①' : r.action === 'upload' ? '②' : '·'}</div>
+        <div class="diag-item-body">
+          <div class="diag-item-name">${escapeHtml(labels[r.action] || r.action)} · ${r.count} 个
+            ${r.trigger_label ? `<span class="trigger-badge trigger-${escapeHtml(r.trigger || '')}">${escapeHtml(r.trigger_label)}</span>` : ''}
+          </div>
+          <div class="diag-item-detail">${escapeHtml(r.time_str)} ${escapeHtml(r.detail)}</div>
+          ${r.gids?.length ? `<div class="muted" style="font-size:10px;margin-top:3px">gid: ${escapeHtml(r.gids.slice(0,8).join(', '))}${r.gids.length > 8 ? ` …共 ${r.gids.length} 个` : ''}</div>` : ''}
+        </div>
+      </div>`
+    ).join('');
+  } catch (err) { body.innerHTML = `<div class="muted">加载失败：${escapeHtml(err.message)}</div>`; }
+}
+function closeHistory() { $('#history-modal').classList.add('hidden'); }
+
+let ehQuotaTimer = null;
+async function autoFetchEhQuota() {
+  const text = $('#eh-quota-text');
+  try {
+    const d = await api('/api/eh/account?site=e');
+    const lim = d.limits || {};
+    const bal = d.balance || {};
+    if (lim.mode === 'account' && lim.used != null && lim.limit != null) {
+      const pct = Math.min(100, Math.round(lim.used * 100 / lim.limit));
+      text.textContent = `${lim.used.toLocaleString()} / ${lim.limit.toLocaleString()}（剩 ${(lim.limit - lim.used).toLocaleString()}）`;
+      $('#eh-quota-mini').style.display = '';
+      $('#eh-quota-fill').style.width = `${pct}%`;
+      $('#eh-quota-fill').style.background = pct > 85 ? 'var(--danger)' : pct > 60 ? 'var(--warning)' : 'var(--success)';
+    } else if (lim.mode === 'ip') {
+      const restricted = (lim.note || '').includes('受限') || (lim.note || '').includes('限制');
+      text.textContent = restricted ? 'IP 制 · ⚠ 当前受限' : 'IP 制 · 未受限';
+      text.style.color = restricted ? 'var(--danger)' : '';
+      $('#eh-quota-mini').style.display = 'none';
+    } else {
+      text.textContent = '无法获取额度';
+    }
+    if (bal.gp != null) text.title = `GP ${bal.gp.toLocaleString()} · Credits ${(bal.credits||0).toLocaleString()} · Hath ${(bal.hath||0).toLocaleString()}`;
+  } catch (err) {
+    text.textContent = '额度查询失败';
+    text.title = err.message;
+  }
+}
+
+async function showEhAccount() {
+  $('#eh-modal').classList.remove('hidden');
+  const body = $('#eh-account-body');
+  body.innerHTML = '<div class="muted">查询中（会访问 EH 账号页）…</div>';
+  try {
+    const d = await api('/api/eh/account?site=e');
+    const lim = d.limits || {};
+    const bal = d.balance || {};
+    let html = '';
+    if (lim.mode === 'account' && lim.used != null && lim.limit != null) {
+      const pct = Math.min(100, Math.round(lim.used * 100 / lim.limit));
+      const left = lim.limit - lim.used;
+      html += `<div class="quota-card">
+        <div class="quota-title">图片额度（账户制）</div>
+        <div class="quota-num">${lim.used.toLocaleString()} <span>/ ${lim.limit.toLocaleString()}</span></div>
+        <div class="task-progress"><div class="task-bar" style="width:${pct}%"></div></div>
+        <div class="muted" style="margin-top:6px">剩余 ${left.toLocaleString()} 点（已用 ${pct}%）${lim.reset_cost_gp ? ` · 重置需 ${lim.reset_cost_gp.toLocaleString()} GP` : ''}</div>
+      </div>`;
+    } else {
+      html += `<div class="quota-card"><div class="quota-title">图片额度${lim.mode === 'ip' ? '（IP 制）' : ''}</div>
+        <div style="font-size:13px;line-height:1.7">${escapeHtml(lim.note || '无法解析额度信息')}</div>
+        ${lim.unlock_cost_gp ? `<div class="muted" style="margin-top:8px">可花 ${lim.unlock_cost_gp.toLocaleString()} GP 解锁 24 小时高分辨率额度</div>` : ''}
+      </div>`;
+    }
+    const balItems = [
+      ['GP', bal.gp != null ? bal.gp.toLocaleString() : '—'],
+      ['Credits', bal.credits != null ? bal.credits.toLocaleString() : '—'],
+      ['Hath', bal.hath != null ? bal.hath.toLocaleString() : '—'],
+    ];
+    html += '<div class="meta-grid" style="margin-top:14px">' + balItems.map(([k,v]) =>
+      `<div class="meta-item"><div class="meta-key">${k}</div><div class="meta-val">${v}</div></div>`
+    ).join('') + '</div>';
+    if (d.errors?.length) html += `<p class="warn" style="font-size:11px">${escapeHtml(d.errors.join('; '))}</p>`;
+    body.innerHTML = html;
+  } catch (err) {
+    body.innerHTML = `<div class="diag-item error"><div class="diag-icon">×</div><div class="diag-item-body">
+      <div class="diag-item-name">查询失败</div><div class="diag-item-detail">${escapeHtml(err.message)}</div>
+    </div></div>`;
+  }
+}
+
+function closeEhModal() { $('#eh-modal').classList.add('hidden'); }
+
+async function odAuth() {
+  try {
+    const res = await api('/api/onedrive/auth');
+    window.open(res.url, '_blank', 'width=700,height=600');
+    toast('已打开微软登录窗口，登录同意后回到这里');
+    // 轮询授权结果（回调服务器在 53682 端口接住 code）
+    let tries = 0;
+    const check = async () => {
+      try {
+        const st = await api('/api/onedrive/status');
+        if (st.connected) {
+          clearInterval(timer);
+          document.removeEventListener('visibilitychange', onVisible);
+          toast('OneDrive 授权成功');
+          await loadGalleries();
+          return true;
+        }
+      } catch (_) {}
+      return false;
+    };
+    const onVisible = () => { if (!document.hidden) check(); };
+    document.addEventListener('visibilitychange', onVisible);
+    const timer = setInterval(async () => {
+      tries++;
+      if (await check()) return;
+      if (tries > 90) {
+        clearInterval(timer);
+        document.removeEventListener('visibilitychange', onVisible);
+        toast('授权超时，请重试');
+      }
+    }, 1500);
+  } catch (err) { toast(`授权失败：${err.message}`); }
+}
+
+async function odUploadAll() {
+  try {
+    const res = await api('/api/onedrive/upload-all', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    if (res.task) updateTaskBar(res.task);
+    $('#taskbar').classList.remove('hidden');
+    toast(`已提交 ${res.count} 个画廊转存`);
+    pollTask();
+  } catch (err) { toast(`转存失败：${err.message}`); }
+}
+
+async function odUploadOne() {
+  const gid = $('#btn-od-upload-one').dataset.gid;
+  try {
+    const res = await api(`/api/onedrive/upload/${gid}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    });
+    closeModal();
+    if (res.task) updateTaskBar(res.task);
+    $('#taskbar').classList.remove('hidden');
+    toast('已提交转存');
+    pollTask();
+  } catch (err) { toast(`转存失败：${err.message}`); }
+}
+
+$('#search').addEventListener('input', (e) => { state.query = e.target.value; applyFilters(); });
+$('#sort').addEventListener('change', (e) => { state.sort = e.target.value; applyFilters(); });
+$('#btn-sync').addEventListener('click', startSync);
+$('#btn-refresh').addEventListener('click', loadGalleries);
+$('#empty-action').addEventListener('click', startSync);
+$('#empty-retry').addEventListener('click', () => { $('#empty-retry').style.display = 'none'; loadGalleries(); });
+$('#btn-settings').addEventListener('click', openSettings);
+$('#btn-save-config').addEventListener('click', saveSettings);
+$('#btn-download-local').addEventListener('click', downloadLocal);
+$('#btn-od-auth').addEventListener('click', odAuth);
+$('#btn-od-upload-all').addEventListener('click', odUploadAll);
+$('#btn-od-upload-one').addEventListener('click', odUploadOne);
+$('#task-dismiss').addEventListener('click', () => $('#taskbar').classList.add('hidden'));
+async function odOpen() {
+  const gid = $('#btn-od-open').dataset.gid;
+  try {
+    const info = await api(`/api/onedrive/file/${gid}`);
+    if (info.webUrl) window.open(info.webUrl, '_blank', 'noopener');
+    else toast('该文件没有可用的打开链接');
+  } catch (err) { toast(err.message); }
+}
+
+$('#btn-eh-account').addEventListener('click', showEhAccount);
+$('#btn-history').addEventListener('click', showHistory);
+$('#btn-od-open').addEventListener('click', odOpen);
+$('#btn-browse-folders').addEventListener('click', () => {
+  const box = $('#folder-browser');
+  box.classList.toggle('hidden');
+  if (!box.classList.contains('hidden')) browseFolders('');
+});
+$('#folder-up').addEventListener('click', () => {
+  const parent = folderPath.includes('/') ? folderPath.substring(0, folderPath.lastIndexOf('/')) : '';
+  browseFolders(parent);
+});
+$('#folder-select').addEventListener('click', () => {
+  $('#cfg-od-folder').value = folderPath;
+  $('#folder-browser').classList.add('hidden');
+});
+$('#btn-od-verify').addEventListener('click', odVerify);
+$('#btn-diagnostics').addEventListener('click', openDiag);
+$('#diag-rerun').addEventListener('click', runDiag);
+$('#btn-logout').addEventListener('click', async () => {
+  try {
+    await api('/api/auth/logout', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
+  } catch (_) {}
+  location.replace('/static/login.html');
+});
+document.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === 'k') { e.preventDefault(); $('#search').focus(); }
+  if (e.key === 'Escape') { closeModal(); closeSettings(); }
+});
+
+loadGalleries();
+// EH 额度自动查询：进页面即查，之后每 10 分钟刷新
+autoFetchEhQuota();
+if (ehQuotaTimer) clearInterval(ehQuotaTimer);
+ehQuotaTimer = setInterval(autoFetchEhQuota, 10 * 60 * 1000);
+api('/api/task').then((t) => { if (t.running) { $('#taskbar').classList.remove('hidden'); updateTaskBar(t); pollTask(); } }).catch(() => {});
