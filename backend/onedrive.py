@@ -124,8 +124,13 @@ def _post_form(url, fields, timeout=30):
         headers={"Content-Type": "application/x-www-form-urlencoded"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8", errors="replace"))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as exc:
+        # 带上响应体，便于诊断 401/400 的真实原因（微软会返回具体 AADSTS 错误码）
+        detail = exc.read().decode("utf-8", errors="replace")[:600]
+        raise RuntimeError(f"HTTP {exc.code}: {detail}") from exc
 
 
 def _token_url(provider):
