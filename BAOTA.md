@@ -21,16 +21,18 @@
 ```yaml
 services:
   eh-archive:
-    image: ghcr.io/YOUR_GH_USER/eh-archive:latest
-    pull_policy: always
     container_name: eh-archive
-    restart: unless-stopped
-    ports:
-      - "8765:8765"
-    volumes:
-      - /path/to/eh-archive/data:/app/data
+    image: ghcr.io/YOUR_GH_USER/eh-archive:latest
+    pull_policy: always                        # 每次 up 都强制拉取最新镜像
     environment:
       - TZ=Asia/Shanghai
+      - EH_USER=YOUR_USER                        # 首启自动创建账号，改这里可换用户名
+      - EH_PASSWORD=你的密码                   # 首启自动创建密码（至少6位）
+    volumes:
+      - /path/to/eh-archive/data:/app/data # 配置/收藏/token 全在这一个目录
+    ports:
+      - "8765:8765"
+    restart: on-failure:3
 ```
 
 `.env` 留空。保存 → 启动。
@@ -38,11 +40,14 @@ services:
 **就这些，没有别的步骤**：
 - `data` 目录不存在？Docker 会自动创建
 - `config.json` 不存在？应用首次启动自动生成
+- 账号密码？`EH_USER` / `EH_PASSWORD` 环境变量会在首次启动时自动创建，**不用看日志、不用输令牌**
 - 端口被占用？把 `8765:8765` 改成 `8766:8765`（左边是外网端口），并在宝塔「安全」+ 云安全组放行
+
+> 密码只在**首次启动**生效（避免覆盖你后来在网页改的密码）。要改密码请在网页设置里改，或删掉 `data/.auth.json` 后重启让环境变量重新生效。
 
 ## 首次使用
 
-访问 `http://服务器IP:8765` → 跳登录页 → 设置用户名密码（初始化令牌在编排日志里）→ 进设置页填 EH Cookie（可用「Cookie 快速获取助手」一键复制）。
+访问 `http://服务器IP:8765` → 用编排里的 `EH_USER` / `EH_PASSWORD` 登录 → 进设置页填 EH Cookie（可用「Cookie 快速获取助手」一键复制）。
 
 Cookie 会存到 `data/config.json`，容器重启不丢。
 

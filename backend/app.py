@@ -144,12 +144,22 @@ def init_runtime():
     mode = eh_client.install_proxy(proxy)
     print(f"[启动] 网络模式: {mode}")
     print(f"[启动] 数据目录: {DATA_ROOT}")
+    # 账号初始化：优先用环境变量（容器部署零手动），否则打印令牌
+    env_user = os.environ.get("EH_USER", "").strip()
+    env_pass = os.environ.get("EH_PASSWORD", "").strip()
+    if not auth.is_configured() and env_user and env_pass:
+        try:
+            auth.set_password(env_user, env_pass)
+            print(f"[初始化] 已从环境变量设置账号: {env_user}")
+        except ValueError as exc:
+            print(f"[初始化] 环境变量账号设置失败: {exc}")
     if not auth.is_configured():
         token = auth.get_setup_token()
         print(f"\n{'=' * 56}")
         print(f"[初始化] 首次使用，请在登录页输入以下令牌设置密码：")
         print(f"[初始化] {token}")
         print(f"[初始化] 也可读取文件 data/.setup_token")
+        print(f"[初始化] 或在编排里配置 EH_USER / EH_PASSWORD 环境变量")
         print(f"{'=' * 56}\n")
 
 
