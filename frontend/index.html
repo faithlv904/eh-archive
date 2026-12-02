@@ -315,7 +315,7 @@
         已打开微软登录窗口。登录后浏览器会跳到
         <code id="od-manual-redirect">http://localhost:53682/</code>。
         你可能看到「请复制下方网址」或「无法访问此网站」——<b>两种都属正常，授权码是有效的</b>。<br>
-        直接复制<b>浏览器地址栏整段网址</b>（<code>http://localhost:53682/?code=...</code>），粘贴到下面：
+        <b style="color:#f5b544">请复制浏览器地址栏【整段网址】（从 http 开始到结尾，包含 code 和 state），不要只复制 code 值</b>——只复制 code 容易截断导致 401。粘贴到下面：
       </div>
       <textarea id="od-manual-code" rows="4" placeholder="粘贴 http://localhost:53682/?code=...&amp;state=... 整段地址，或只粘贴 code 值"
         style="width:100%;box-sizing:border-box;background:#121722;color:#eef0f5;border:1px solid #2b3242;border-radius:10px;padding:12px;font-family:monospace;font-size:12px"></textarea>
