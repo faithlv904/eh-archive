@@ -18,6 +18,11 @@ const state = {
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
+// 安全绑定：元素不存在时静默跳过，避免单个缺失元素让整个脚本崩溃
+function on(sel, evt, fn, opts) {
+  const el = $(sel);
+  if (el) el.addEventListener(evt, fn, opts);
+}
 
 function escapeHtml(s) {
   return String(s || '').replace(/[&<>"']/g, (c) => ({
@@ -246,20 +251,20 @@ function exitBatchMode() {
   $('#btn-batch-mode').classList.remove('active');
   $$('.card').forEach(c => c.classList.remove('selected'));
 }
-$('#btn-batch-mode').addEventListener('click', () => {
+on('#btn-batch-mode', 'click', () => {
   batchMode = !batchMode;
   $('#batchbar').classList.toggle('hidden', !batchMode);
   $('#btn-batch-mode').classList.toggle('active', batchMode);
   if (!batchMode) exitBatchMode(); else updateBatchBar();
 });
-$('#batch-all').addEventListener('click', () => {
+on('#batch-all', 'click', () => {
   const cards = $$('.card');
   if (batchSelected.size === cards.length) { batchSelected.clear(); }
   else { cards.forEach(c => batchSelected.add(c.dataset.gid)); }
   cards.forEach(c => c.classList.toggle('selected', batchSelected.has(c.dataset.gid)));
   updateBatchBar();
 });
-$('#batch-upload').addEventListener('click', async () => {
+on('#batch-upload', 'click', async () => {
   const res = await api('/api/onedrive/upload-all', {
     method: 'POST', headers: {'Content-Type':'application/json'},
     body: JSON.stringify({ gids: [...batchSelected] }),
@@ -269,7 +274,7 @@ $('#batch-upload').addEventListener('click', async () => {
   $('#taskbar').classList.remove('hidden'); pollTask();
   toast(`已提交 ${res.count} 个转存`);
 });
-$('#batch-download').addEventListener('click', async () => {
+on('#batch-download', 'click', async () => {
   try {
     const res = await api('/api/batch/download', {
       method: 'POST', headers: {'Content-Type':'application/json'},
@@ -279,7 +284,7 @@ $('#batch-download').addEventListener('click', async () => {
     toast(`已提交 ${res.count} 个下载`);
   } catch (err) { toast(err.message); }
 });
-$('#batch-delete').addEventListener('click', async () => {
+on('#batch-delete', 'click', async () => {
   if (!confirm(`确定取消收藏选中的 ${batchSelected.size} 个画廊吗？\n\n将删除本地数据；已转存的会同时删除 OneDrive 文件。此操作不可恢复。`)) return;
   try {
     const res = await api('/api/batch/delete', {
@@ -291,7 +296,7 @@ $('#batch-delete').addEventListener('click', async () => {
     exitBatchMode();
   } catch (err) { toast(err.message); }
 });
-$('#batch-exit').addEventListener('click', exitBatchMode);
+on('#batch-exit', 'click', exitBatchMode);
 
 function openModal(gid) {
   const g = state.all.find((x) => x.gid === gid);
@@ -913,19 +918,19 @@ async function odUploadOne() {
   } catch (err) { toast(`转存失败：${err.message}`); }
 }
 
-$('#search').addEventListener('input', (e) => { state.query = e.target.value; applyFilters(); });
-$('#sort').addEventListener('change', (e) => { state.sort = e.target.value; applyFilters(); });
-$('#btn-sync').addEventListener('click', startSync);
-$('#btn-refresh').addEventListener('click', loadGalleries);
-$('#empty-action').addEventListener('click', startSync);
-$('#empty-retry').addEventListener('click', () => { $('#empty-retry').style.display = 'none'; loadGalleries(); });
-$('#btn-settings').addEventListener('click', openSettings);
-$('#btn-save-config').addEventListener('click', saveSettings);
-$('#btn-download-local').addEventListener('click', downloadLocal);
-$('#btn-od-auth').addEventListener('click', odAuth);
-$('#od-manual-submit').addEventListener('click', submitManualOAuth);
-$('#btn-od-upload-all').addEventListener('click', odUploadAll);
-$('#btn-od-upload-one').addEventListener('click', odUploadOne);
+on('#search', 'input', (e) => { state.query = e.target.value; applyFilters(); });
+on('#sort', 'change', (e) => { state.sort = e.target.value; applyFilters(); });
+on('#btn-sync', 'click', startSync);
+on('#btn-refresh', 'click', loadGalleries);
+on('#empty-action', 'click', startSync);
+on('#empty-retry', 'click', () => { $('#empty-retry').style.display = 'none'; loadGalleries(); });
+on('#btn-settings', 'click', openSettings);
+on('#btn-save-config', 'click', saveSettings);
+on('#btn-download-local', 'click', downloadLocal);
+on('#btn-od-auth', 'click', odAuth);
+on('#od-manual-submit', 'click', submitManualOAuth);
+on('#btn-od-upload-all', 'click', odUploadAll);
+on('#btn-od-upload-one', 'click', odUploadOne);
 
 async function deleteGallery() {
   const gid = $('#btn-delete-gallery').dataset.gid;
@@ -948,7 +953,7 @@ async function deleteGallery() {
   } catch (err) { toast(`删除失败：${err.message}`); }
   finally { btn.disabled = false; }
 }
-$('#btn-delete-gallery').addEventListener('click', deleteGallery);
+on('#btn-delete-gallery', 'click', deleteGallery);
 
 // ---- 在线观看 ----
 let viewerState = { gid: null, page: 1, total: 0, title: '' };
@@ -977,7 +982,7 @@ function viewerGo(delta) {
   viewerState.page = p;
   loadViewerPage();
 }
-$('#btn-view-online').addEventListener('click', () => {
+on('#btn-view-online', 'click', () => {
   const g = state.all.find(x => x.gid === $('#btn-view-online').dataset.gid);
   if (!g) return;
   closeModal();
@@ -994,7 +999,7 @@ async function loadFavcats() {
     sel.value = cur;
   } catch (_) {}
 }
-$('#btn-move-favcat').addEventListener('click', async () => {
+on('#btn-move-favcat', 'click', async () => {
   const target = $('#sel-favcat').value;
   const gid = $('#btn-view-online').dataset.gid;
   if (!target) { toast('请先选择目标收藏夹'); return; }
@@ -1014,10 +1019,10 @@ $('#btn-move-favcat').addEventListener('click', async () => {
   finally { btn.disabled = false; }
 });
 
-$('#viewer-back').addEventListener('click', closeViewer);
-$('#viewer-close').addEventListener('click', closeViewer);
-$('#viewer-prev').addEventListener('click', () => viewerGo(-1));
-$('#viewer-next').addEventListener('click', () => viewerGo(1));
+on('#viewer-back', 'click', closeViewer);
+on('#viewer-close', 'click', closeViewer);
+on('#viewer-prev', 'click', () => viewerGo(-1));
+on('#viewer-next', 'click', () => viewerGo(1));
 document.addEventListener('keydown', (e) => {
   if ($('#viewer').classList.contains('hidden')) return;
   if (e.key === 'ArrowLeft') viewerGo(-1);
@@ -1025,14 +1030,14 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeViewer();
 });
 let touchX = null;
-$('#viewer-stage').addEventListener('touchstart', (e) => { touchX = e.touches[0].clientX; }, {passive:true});
-$('#viewer-stage').addEventListener('touchend', (e) => {
+on('#viewer-stage', 'touchstart', (e) => { touchX = e.touches[0].clientX; }, {passive:true});
+on('#viewer-stage', 'touchend', (e) => {
   if (touchX === null) return;
   const dx = e.changedTouches[0].clientX - touchX;
   if (Math.abs(dx) > 50) viewerGo(dx < 0 ? 1 : -1);
   touchX = null;
 }, {passive:true});
-$('#task-dismiss').addEventListener('click', async () => {
+on('#task-dismiss', 'click', async () => {
   try {
     await api('/api/task/cancel', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
     toast('已发送取消请求，任务将在当前步骤后停止');
@@ -1048,10 +1053,10 @@ async function odOpen() {
   } catch (err) { toast(err.message); }
 }
 
-$('#btn-od-token-export').addEventListener('click', odTokenExport);
-$('#btn-od-token-import').addEventListener('click', () => odTokenImport());
-$('#btn-od-token-upload').addEventListener('click', () => $('#od-token-file').click());
-$('#od-token-file').addEventListener('change', async (e) => {
+on('#btn-od-token-export', 'click', odTokenExport);
+on('#btn-od-token-import', 'click', () => odTokenImport());
+on('#btn-od-token-upload', 'click', () => $('#od-token-file').click());
+on('#od-token-file', 'change', async (e) => {
   const file = e.target.files?.[0];
   if (!file) return;
   try {
@@ -1061,26 +1066,26 @@ $('#od-token-file').addEventListener('change', async (e) => {
   } catch (err) { toast(`文件无效：${err.message}`); }
   e.target.value = '';
 });
-$('#btn-eh-account').addEventListener('click', showEhAccount);
-$('#btn-history').addEventListener('click', showHistory);
-$('#btn-od-open').addEventListener('click', odOpen);
-$('#btn-browse-folders').addEventListener('click', () => {
+on('#btn-eh-account', 'click', showEhAccount);
+on('#btn-history', 'click', showHistory);
+on('#btn-od-open', 'click', odOpen);
+on('#btn-browse-folders', 'click', () => {
   const box = $('#folder-browser');
   box.classList.toggle('hidden');
   if (!box.classList.contains('hidden')) browseFolders('');
 });
-$('#folder-up').addEventListener('click', () => {
+on('#folder-up', 'click', () => {
   const parent = folderPath.includes('/') ? folderPath.substring(0, folderPath.lastIndexOf('/')) : '';
   browseFolders(parent);
 });
-$('#folder-select').addEventListener('click', () => {
+on('#folder-select', 'click', () => {
   $('#cfg-od-folder').value = folderPath;
   $('#folder-browser').classList.add('hidden');
 });
-$('#btn-od-verify').addEventListener('click', odVerify);
-$('#btn-diagnostics').addEventListener('click', openDiag);
-$('#diag-rerun').addEventListener('click', runDiag);
-$('#btn-logout').addEventListener('click', async () => {
+on('#btn-od-verify', 'click', odVerify);
+on('#btn-diagnostics', 'click', openDiag);
+on('#diag-rerun', 'click', runDiag);
+on('#btn-logout', 'click', async () => {
   try {
     await api('/api/auth/logout', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
   } catch (_) {}
