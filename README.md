@@ -353,18 +353,16 @@ EH 当前是 IP 制额度且可能受限，批量转存建议用标准画质。
 
 ## 一、首次部署（服务器）
 
-1. 安装 Docker + docker compose（宝塔面板可在"软件商店"装 Docker 管理器）
-2. 创建目录并进入：`mkdir -p /path/to/eh-archive && cd /path/to/eh-archive`
-3. 把本仓库的 `docker-compose.yml`、`deploy.sh` 传上去
-4. 准备配置文件（**这两个文件不要提交到 git**）：
-   - `cookies.json`：从 `cookies.example.json` 复制并按你的 Cookie 填写
-   - `data/` 目录：`mkdir -p data`
-5. GHCR 私有仓库需登录（在 GitHub Settings → Developer settings → Personal access tokens 生成一个有 `read:packages` 权限的 token）：
-   ```bash
-   echo "你的PAT" | docker login ghcr.io -u 你的GitHub用户名 --password-stdin
-   ```
-6. 首次部署：`bash deploy.sh 你的GitHub用户名`
-   之后更新：`bash deploy.sh`（自动沿用已记录的镜像名）
+**宝塔面板用户请直接看 `BAOTA.md`——零手动，只填编排即可。**
+
+命令行方式：
+
+1. 安装 Docker + docker compose
+2. 把 `docker-compose.yml` 传到任意目录（只挂一个 `data` 卷，目录不存在会自动创建）
+3. `docker compose up -d` 即可——应用首次启动会自动生成 `data/config.json`
+4. 访问 `http://IP:8765` 设置用户名密码，再到设置页填 Cookie
+
+GHCR 镜像包已设为 **Public**（仓库仍私有），服务器**无需 docker login**。如果拉镜像报 denied，去包设置页确认 Visibility 为 Public。
 
 ## 二、日常更新流程
 

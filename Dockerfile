@@ -17,8 +17,9 @@ COPY frontend/ ./frontend/
 COPY probe.py ./probe.py
 COPY cookies.example.json ./cookies.example.json
 
-# cookies.json 与 data/ 由 volume 挂载，镜像内不打包任何真实凭证
-RUN mkdir -p /app/data && chmod +x /app/backend/app.py
+# 只需挂载 /app/data 一个卷：应用首次启动会从 cookies.example.json
+# 自动生成 data/config.json 空配置。镜像内不打包任何真实凭证。
+RUN mkdir -p /app/data && chmod 755 /app/data && chmod +x /app/backend/app.py
 
 EXPOSE 8765
 

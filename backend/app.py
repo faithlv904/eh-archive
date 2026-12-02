@@ -46,8 +46,10 @@ import eh_account
 import sync_history
 
 ROOT = Path(__file__).resolve().parent.parent
-CONFIG_PATH = ROOT / "cookies.json"
 DATA_ROOT = ROOT / "data"
+# 配置放进 data 目录：部署时只需挂载一个 data 卷，应用自动创建默认配置
+CONFIG_PATH = DATA_ROOT / "config.json"
+LEGACY_CONFIG_PATH = ROOT / "cookies.json"  # 兼容旧部署
 FRONTEND_DIR = ROOT / "frontend"
 
 # 全局任务状态（进程内，重启即清空；不影响已落盘的数据）
@@ -77,12 +79,18 @@ SCHED_LOCK = threading.Lock()
 
 
 def load_cfg():
-    if not CONFIG_PATH.exists():
+    # 新路径优先；旧部署的 cookies.json 作为兼容回退
+    path = CONFIG_PATH if CONFIG_PATH.exists() else LEGACY_CONFIG_PATH
+    if not path.exists():
         return {}
-    return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
 
 
 def save_cfg(cfg):
+    DATA_ROOT.mkdir(parents=True, exist_ok=True)
     store.atomic_write_json(CONFIG_PATH, cfg)
 
 
@@ -108,11 +116,32 @@ def mask_proxy(value):
 
 
 def init_runtime():
-    """启动时安装代理 + 创建数据目录"""
+    """启动时安装代理 + 自动创建数据目录与默认配置（零手动部署）"""
+    DATA_ROOT.mkdir(parents=True, exist_ok=True)
+    # 首次启动：自动从示例生成空配置，用户可在设置页填 Cookie
+    if not CONFIG_PATH.exists() and not LEGACY_CONFIG_PATH.exists():
+        example = ROOT / "cookies.example.json"
+        default = json.loads(example.read_text(encoding="utf-8")) if example.exists() else {}
+        # 清掉示例里的占位文字，避免误当成有效 Cookie
+        # 从 cookies.example.json 生成时，所有 cookie 值都是占位说明，一律清空
+        for site in (default.get("sites") or {}).values():
+            cookies = site.get("cookies") or {}
+            for k in list(cookies):
+                cookies[k] = ""
+        # client_secret 是公开凭据，保留示例值（非敏感）
+        store.atomic_write_json(CONFIG_PATH, default)
+        print("[启动] 已自动生成默认配置 data/config.json（请在设置页填 Cookie）")
+    elif LEGACY_CONFIG_PATH.exists() and not CONFIG_PATH.exists():
+        # 旧部署：把 cookies.json 迁移到 data/config.json（保留原文件不动）
+        try:
+            store.atomic_write_json(CONFIG_PATH, json.loads(LEGACY_CONFIG_PATH.read_text(encoding="utf-8")))
+            print("[启动] 已迁移 cookies.json → data/config.json")
+        except (OSError, ValueError):
+            pass
+
     cfg = load_cfg()
     proxy = cfg.get("proxy", "")
     mode = eh_client.install_proxy(proxy)
-    DATA_ROOT.mkdir(parents=True, exist_ok=True)
     print(f"[启动] 网络模式: {mode}")
     print(f"[启动] 数据目录: {DATA_ROOT}")
     if not auth.is_configured():

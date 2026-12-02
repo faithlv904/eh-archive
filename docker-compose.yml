@@ -1,18 +1,17 @@
-# 服务器部署：直接从 GHCR 拉镜像（推荐），无需本地构建
-#   IMAGE=ghcr.io/YOUR_GH_USER/eh-archive:latest docker compose up -d
-# 本地开发/自建：去掉 image 行的注释、删掉 pull_policy 行，用 build: .
+# 宝塔容器编排 / 服务器部署：只挂一个 data 目录，其余全部自动
+# 镜像来自 GHCR；pull_policy: always 每次启动自动拉最新镜像
 services:
   eh-archive:
-    image: ${IMAGE:-ghcr.io/YOUR_GH_USER/eh-archive:latest}
-    pull_policy: always          # 每次 up 都拉最新镜像（自动更新）
+    image: ghcr.io/YOUR_GH_USER/eh-archive:latest
+    pull_policy: always
     container_name: eh-archive
     restart: unless-stopped
     ports:
-      - "${PORT:-8765}:8765"
+      - "8765:8765"
     volumes:
-      # Cookie 配置与数据持久化；设置页需要写 cookies.json，故不能只读
-      - ./cookies.json:/app/cookies.json
-      - ./data:/app/data
+      # 只需这一个挂载：Cookie 配置(data/config.json)、收藏数据、token 全在里面
+      # 目录不存在时 Docker 会自动创建，应用首次启动自动生成默认配置
+      - /path/to/eh-archive/data:/app/data
     environment:
       - TZ=Asia/Shanghai
     healthcheck:

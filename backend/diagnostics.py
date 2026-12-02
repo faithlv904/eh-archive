@@ -30,11 +30,13 @@ def check_runtime():
     root = Path(__file__).resolve().parent.parent
     data = root / "data"
     items.append(_item("数据目录", "ok" if data.is_dir() else "error", str(data),
-                       "目录不存在，请手动创建" if not data.is_dir() else ""))
-    cfg = root / "cookies.json"
-    items.append(_item("配置文件", "ok" if cfg.exists() else "error",
-                       "存在" if cfg.exists() else "缺失",
-                       "复制 cookies.example.json 为 cookies.json" if not cfg.exists() else ""))
+                       "目录不存在" if not data.is_dir() else ""))
+    cfg = data / "config.json"
+    legacy = root / "cookies.json"
+    ok = cfg.exists() or legacy.exists()
+    items.append(_item("配置文件", "ok" if ok else "warn",
+                       str(cfg) if cfg.exists() else ("旧版 cookies.json" if legacy.exists() else "将由应用自动创建"),
+                       "" if ok else "首次启动会自动生成"))
     return items
 
 
@@ -49,9 +51,13 @@ def check_auth():
 
 
 def check_config():
-    cfg_path = Path(__file__).resolve().parent.parent / "cookies.json"
+    root = Path(__file__).resolve().parent.parent
+    cfg_path = root / "data" / "config.json"
     if not cfg_path.exists():
-        return [_item("配置读取", "error", "cookies.json 不存在", "请创建配置文件")]
+        legacy = root / "cookies.json"
+        if not legacy.exists():
+            return [_item("配置读取", "warn", "配置文件将由应用自动创建", "首次启动后刷新诊断")]
+        cfg_path = legacy
     try:
         cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     except Exception as exc:

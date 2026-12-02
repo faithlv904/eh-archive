@@ -369,7 +369,7 @@ async function saveSettings() {
       body: JSON.stringify(odBody),
     });
     status.textContent = '已保存';
-    toast('设置已保存（代理需改 cookies.json 后重启）');
+    toast('设置已保存（代理需改配置文件后重启）');
   } catch (err) {
     status.textContent = '保存失败';
     toast(`保存失败：${err.message}`);
