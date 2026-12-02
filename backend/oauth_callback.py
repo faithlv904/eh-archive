@@ -46,12 +46,16 @@ class CallbackHandler(BaseHTTPRequestHandler):
             octx = _state["octx"]
 
         ok, message = False, ""
+        manual_paste = False  # 云端发起的授权，本机不认识 state，需用户复制 URL 回去
         if error:
             message = error
         elif not code:
             message = "未收到授权码"
         elif not octx or state != octx.get("state"):
-            message = "state 校验失败"
+            # 授权码有效，只是本机没有对应的 state（来自云端域名授权）
+            # 引导用户把地址栏 URL 复制回云端页面，而不是误报"失败"
+            manual_paste = True
+            message = "此授权码来自其他设备/域名。请复制浏览器地址栏的完整网址，粘贴回你发起授权的网页弹窗中完成授权。"
         else:
             try:
                 tokens = onedrive.exchange_code(
@@ -71,7 +75,22 @@ class CallbackHandler(BaseHTTPRequestHandler):
         with _lock:
             _state["result"] = {"ok": ok, "message": message}
 
-        html = f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>OneDrive 授权</title></head>
+        if manual_paste:
+            current_url = self.path
+            html = f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>请复制此网址</title></head>
+<body style="font-family:sans-serif;text-align:center;padding:50px;background:#0c0e13;color:#eef0f5">
+<h1 style="color:#f5b544">请复制下方网址</h1>
+<p style="color:#c8ccd8;max-width:700px;margin:16px auto;line-height:1.7">
+这个授权码是从别的设备发起的，本机无法直接完成。<br>
+请点下面的按钮复制完整网址，然后<strong>粘贴回你发起授权的网页弹窗</strong>，点「提交授权码」即可。</p>
+<input id="u" readonly value="http://localhost:53682{current_url}" style="width:90%;max-width:700px;padding:10px;margin:16px 0;background:#1a1d26;color:#8fb4ff;border:1px solid #333;border-radius:8px;font:12px monospace">
+<br><button onclick="copy()" style="padding:11px 26px;background:#5b6ef5;color:#fff;border:0;border-radius:8px;cursor:pointer;font-size:14px">一键复制网址</button>
+<p id="tip" style="color:#5ddba0;margin-top:12px"></p>
+<script>
+function copy(){{var i=document.getElementById('u');i.select();document.execCommand('copy');document.getElementById('tip').textContent='已复制！回到网页弹窗粘贴即可';}}
+</script></body></html>"""
+        else:
+            html = f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>OneDrive 授权</title></head>
 <body style="font-family:sans-serif;text-align:center;padding:60px;background:#0c0e13;color:#eef0f5">
 <h1 style="color:{'#5ddba0' if ok else '#f0738b'}">
 {'✓ 授权成功' if ok else '✗ 授权失败'}</h1>
