@@ -218,7 +218,8 @@ def scheduler_loop():
             busy = TASK["running"]
         if not busy:
             print(f"[定时] 触发同步（间隔 {SCHED['interval_hours']} 小时）")
-            SYNC_AUTO_FLAG.set("scheduled")
+            with TASK_LOCK:
+                SYNC_AUTO_FLAG["trigger"] = "scheduled"
             start_task("sync", run_sync)
             with SCHED_LOCK:
                 SCHED["last_run"] = time.time()
@@ -323,13 +324,13 @@ def run_sync():
             if idx % 10 == 0:
                 task_set(count=idx + 1, message=f"入库 {idx + 1}/{len(all_items)}")
 
-        trigger = SYNC_AUTO_FLAG.get() or "manual"
+        trigger = SYNC_AUTO_FLAG["trigger"] or "manual"
         trigger_label = {"manual": "手动", "auto": "转存前自动", "scheduled": "定时"}.get(trigger, trigger)
         sync_history.add("sync", count=len(all_items),
                          gids=[i["gid"] for i in all_items],
                          detail=f"抓取收藏夹完成：{len(all_items)} 个画廊",
                          extra={"trigger": trigger, "trigger_label": trigger_label})
-        SYNC_AUTO_FLAG.set(None)
+        SYNC_AUTO_FLAG["trigger"] = None
         task_set(
             running=False,
             count=len(all_items),
@@ -339,7 +340,7 @@ def run_sync():
             started_at=None,
         )
     except Exception as exc:
-        SYNC_AUTO_FLAG.set(False)
+        SYNC_AUTO_FLAG["trigger"] = None
         task_set(running=False, error=str(exc), message=f"同步失败: {exc}")
 
 
@@ -373,7 +374,7 @@ def probe_load_sites(cfg):
 
 OD_STATE_LOCK = threading.Lock()
 OD_STATES = {}  # OAuth state 防 CSRF，进程内短期保存
-SYNC_AUTO_FLAG = threading.local()  # 标记同步是否由转存自动触发
+SYNC_AUTO_FLAG = {"trigger": None}  # 标记同步触发方式：manual/auto/scheduled/skip（模块级，跨线程可读）
 
 
 def run_upload(gids):
@@ -471,7 +472,8 @@ def run_upload_with_sync(gids):
     need, reason = needs_fresh_sync(cfg)
     if need:
         task_set(message=f"转存前自动抓取收藏夹：{reason}", stage="自动抓取收藏夹")
-        SYNC_AUTO_FLAG.set(True)
+        with TASK_LOCK:
+            SYNC_AUTO_FLAG["trigger"] = "auto"
         # 直接调用 run_sync 的核心逻辑（它会更新 TASK 并在完成时设 running=False）
         # 为避免它重置任务，我们用一个临时快照恢复
         run_sync()
