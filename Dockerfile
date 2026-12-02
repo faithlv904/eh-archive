@@ -6,6 +6,11 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
+# 构建版本标识（CI 注入），用于确认容器跑的是哪个 commit
+ARG APP_VERSION=dev
+ENV APP_VERSION=${APP_VERSION}
+RUN echo "${APP_VERSION}" > /app/VERSION
+
 # openssl 用于 rclone 凭据解密回退（cryptography 缺失时）；ca-certificates 用于 HTTPS
 RUN apt-get update \
  && apt-get install -y --no-install-recommends openssl ca-certificates \

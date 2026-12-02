@@ -272,6 +272,7 @@ async function openSettings() {
     $('#cfg-proxy').value = state.config.proxy || '';
     $('#cfg-delay').value = state.config.delay ?? 1.5;
     const sched = state.config.schedule || {};
+    $('#cfg-max-pages').value = state.config.max_pages ?? 0;
     $('#cfg-sched-enabled').checked = !!sched.enabled;
     $('#cfg-sched-hours').value = sched.interval_hours ?? 24;
     $('#cfg-next-sync').textContent = sched.enabled && sched.next_run
@@ -375,6 +376,10 @@ async function saveSettings() {
         });
       }
     }
+    await api('/api/config/basic', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ max_pages: Number($('#cfg-max-pages').value) || 0 }),
+    });
     await api('/api/config/schedule', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -893,6 +898,10 @@ document.addEventListener('keydown', (e) => {
 });
 
 loadGalleries();
+// 显示运行版本（确认云端是否拉到最新镜像）
+api('/api/auth/status').then(s => {
+  if (s.version) $('#app-version').textContent = `版本 ${s.version}`;
+}).catch(() => {});
 // EH 额度自动查询：进页面即查，之后每 10 分钟刷新
 autoFetchEhQuota();
 if (ehQuotaTimer) clearInterval(ehQuotaTimer);

@@ -632,10 +632,15 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/auth/status":
+            ver = os.environ.get("APP_VERSION", "")
+            if not ver:
+                vf = ROOT / "VERSION"
+                ver = vf.read_text(encoding="utf-8").strip() if vf.exists() else "dev"
             return self._send(200, {
                 "logged_in": auth.valid_session(self._session_token()),
                 "configured": True,
                 "username": auth.get_username(),
+                "version": ver[:12],
             })
 
         if path == "/api/config":
@@ -1077,6 +1082,13 @@ class Handler(BaseHTTPRequestHandler):
             with SCHED_LOCK:
                 SCHED["last_run"] = time.time()
             return self._send(200, {"ok": True, "task": snap})
+
+        if path == "/api/config/basic":
+            cfg = load_cfg()
+            if "max_pages" in body:
+                cfg["max_pages"] = max(0, int(body["max_pages"]))
+            save_cfg(cfg)
+            return self._send(200, {"ok": True, "max_pages": cfg["max_pages"]})
 
         if path == "/api/config/storage":
             cfg = load_cfg()

@@ -171,6 +171,7 @@
     <div class="drawer-head">
       <div class="modal-eyebrow">PREFERENCES</div>
       <h2>设置</h2>
+      <span id="app-version" class="muted" style="font-size:10px;margin-left:auto"></span>
     </div>
 
     <section class="setting-section">
@@ -190,6 +191,9 @@
 
     <section class="setting-section">
       <div class="section-head"><span class="section-icon">◷</span><h3>同步</h3></div>
+      <label>每站最多抓取页数（EH 每页约 50 个）</label>
+      <input id="cfg-max-pages" type="number" step="1" min="0" value="0" placeholder="0 = 抓全部">
+      <p class="hint" style="color:var(--warning)">当前设为 2 = 只抓 100 个。填 0 表示抓全部收藏（近 200 个请填 0 或 5）。</p>
       <label>翻页间隔（秒）</label>
       <input id="cfg-delay" type="number" step="0.1" min="0.5" value="1.5">
       <p class="hint">EH 对频率敏感，建议不要低于 1 秒。表站/里站按 gid 自动去重。</p>
