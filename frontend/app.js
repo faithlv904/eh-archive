@@ -304,9 +304,11 @@ async function openSettings() {
       if (mode.needs_azure_app) {
         warn.classList.remove('hidden');
         $('#od-mode-detail').innerHTML =
-          `你正在通过 <b>${escapeHtml(mode.host)}</b> 访问（非本机）。内置公共凭据的回调是 <code>http://localhost:53682/</code>，会跳回你自己的设备而不是服务器，<b>授权必然失败</b>。<br>` +
-          `请在下方填写自己的 Azure 应用，回调地址填：<code>${escapeHtml(mode.recommended_redirect)}</code>`;
-        info.innerHTML = '<span class="warn">当前模式：域名访问 + 公共凭据（不可用）→ 必须填自己的 Azure 应用</span>';
+          `你正在通过 <b>${escapeHtml(mode.host)}</b> 访问（非本机）。内置公共凭据的回调是 <code>http://localhost:53682/</code>，会跳回你自己的设备。<br>` +
+          `点顶部「连接 OneDrive」→ 登录微软同意后，把地址栏整段网址粘回弹窗即可，<b>不需要注册 Azure 应用</b>。<br>` +
+          `个人 Microsoft 账号登录 Azure 门户会落到「Microsoft Services」租户、无法注册应用；想要全自动回调才需要自己的 Azure 应用（回调填 <code>${escapeHtml(mode.recommended_redirect)}</code>）。`;
+        info.innerHTML = '<span class="muted">当前模式：域名访问 + 公共凭据 → 用「粘贴授权码」方式授权，无需 Azure 应用</span>';
+        $('#od-hint').textContent = '域名访问：点「连接 OneDrive」→ 登录微软 → 复制地址栏网址粘回弹窗，无需注册 Azure 应用。';
       } else if (mode.is_local) {
         warn.classList.add('hidden');
         info.innerHTML = '<span class="muted">当前模式：本机访问 → 可直接用内置公共凭据，不用注册 Azure 应用。</span>';
@@ -641,6 +643,36 @@ async function autoFetchEhQuota() {
   }
 }
 
+async function odTokenExport() {
+  try {
+    const data = await api('/api/onedrive/token/export');
+    const text = JSON.stringify(data, null, 2);
+    // 优先用剪贴板 API，失败则显示在文本框供手动复制
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('token 已复制到剪贴板，粘到服务器设置页即可');
+    } catch (_) {
+      $('#od-token-import').value = text;
+      toast('已填入下方文本框，请手动复制');
+    }
+  } catch (err) { toast(`导出失败：${err.message}`); }
+}
+
+async function odTokenImport(text) {
+  const raw = (text ?? $('#od-token-import').value).trim();
+  if (!raw) { toast('请先粘贴 token JSON'); return; }
+  try {
+    const res = await api('/api/onedrive/token/import', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ token: raw }),
+    });
+    toast(res.message || '导入成功');
+    $('#od-token-import').value = '';
+    closeSettings();
+    await loadGalleries();
+  } catch (err) { toast(`导入失败：${err.message}`); }
+}
+
 async function showEhAccount() {
   $('#eh-modal').classList.remove('hidden');
   const body = $('#eh-account-body');
@@ -684,10 +716,51 @@ async function showEhAccount() {
 
 function closeEhModal() { $('#eh-modal').classList.add('hidden'); }
 
+function showManualOAuth(res) {
+  const modal = $('#od-manual-modal');
+  modal.dataset.state = res.state || '';
+  $('#od-manual-redirect').textContent = res.redirect_uri || 'http://localhost:53682/';
+  $('#od-manual-code').value = '';
+  modal.classList.remove('hidden');
+  $('#od-manual-code').focus();
+}
+
+function closeManualOAuth() {
+  $('#od-manual-modal').classList.add('hidden');
+}
+
+async function submitManualOAuth() {
+  const code = $('#od-manual-code').value.trim();
+  if (!code) { toast('请先粘贴地址栏中的授权码'); return; }
+  const btn = $('#od-manual-submit');
+  btn.disabled = true;
+  btn.textContent = '提交中…';
+  try {
+    const res = await api('/api/onedrive/manual-code', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code, state: $('#od-manual-modal').dataset.state }),
+    });
+    if (res.ok) {
+      closeManualOAuth();
+      toast('OneDrive 授权成功');
+      await loadGalleries();
+    }
+  } catch (err) {
+    toast(`授权失败：${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '提交授权码';
+  }
+}
+
 async function odAuth() {
   try {
     const res = await api('/api/onedrive/auth');
     window.open(res.url, '_blank', 'width=700,height=600');
+    if (res.manual) {
+      showManualOAuth(res);
+      return;
+    }
     toast('已打开微软登录窗口，登录同意后回到这里');
     // 轮询授权结果（回调服务器在 53682 端口接住 code）
     let tries = 0;
@@ -763,6 +836,7 @@ $('#btn-settings').addEventListener('click', openSettings);
 $('#btn-save-config').addEventListener('click', saveSettings);
 $('#btn-download-local').addEventListener('click', downloadLocal);
 $('#btn-od-auth').addEventListener('click', odAuth);
+$('#od-manual-submit').addEventListener('click', submitManualOAuth);
 $('#btn-od-upload-all').addEventListener('click', odUploadAll);
 $('#btn-od-upload-one').addEventListener('click', odUploadOne);
 $('#task-dismiss').addEventListener('click', () => $('#taskbar').classList.add('hidden'));
@@ -775,6 +849,19 @@ async function odOpen() {
   } catch (err) { toast(err.message); }
 }
 
+$('#btn-od-token-export').addEventListener('click', odTokenExport);
+$('#btn-od-token-import').addEventListener('click', () => odTokenImport());
+$('#btn-od-token-upload').addEventListener('click', () => $('#od-token-file').click());
+$('#od-token-file').addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    JSON.parse(text);  // 提前校验
+    await odTokenImport(text);
+  } catch (err) { toast(`文件无效：${err.message}`); }
+  e.target.value = '';
+});
 $('#btn-eh-account').addEventListener('click', showEhAccount);
 $('#btn-history').addEventListener('click', showHistory);
 $('#btn-od-open').addEventListener('click', odOpen);

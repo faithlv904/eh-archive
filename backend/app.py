@@ -15,8 +15,9 @@ API 列表：
     GET  /api/task            当前任务状态
     GET  /api/cover/{gid}     封面图片（本地文件）
     POST /api/download/{gid}  触发该画廊下载到本地 zip（占位）
-    GET  /api/onedrive/auth   OneDrive OAuth 授权链接
+    GET  /api/onedrive/auth   OneDrive OAuth 授权链接（域名+公共凭据返回 manual=true）
     GET  /api/onedrive/callback  OAuth 回调
+    POST /api/onedrive/manual-code  手动粘贴授权码换令牌（域名+公共凭据）
     GET  /api/onedrive/status OneDrive 连接状态
     POST /api/onedrive/upload/{gid}  转存单个画廊到 OneDrive
     POST /api/onedrive/upload-all    批量转存未同步画廊
@@ -786,15 +787,11 @@ class Handler(BaseHTTPRequestHandler):
             host_header = self.headers.get("Host", "")
             host = host_header.split(":")[0].lower()
             is_local = host in ("localhost", "127.0.0.1", "::1", "")
-            # 域名访问 + 公共凭据：回调会跳到用户设备的 localhost:53682，必然失败
-            if using_public and not is_local:
-                return self._send(400, {
-                    "error": "域名访问不能使用内置公共凭据（回调会跳到 localhost:53682）。"
-                             "请在设置→OneDrive 注册并填写自己的 Azure 应用，"
-                             f"回调地址填 https://{host_header}/api/onedrive/callback",
-                    "need_azure_app": True,
-                    "recommended_redirect": f"https://{host_header}/api/onedrive/callback",
-                })
+            # 域名访问 + 公共凭据：回调 http://localhost:53682/ 会跳到用户自己的设备，
+            # 无法自动回到服务器。改用「手动粘贴授权码」模式：浏览器停在 localhost
+            # 页面（连不上也没关系），用户把地址栏整段 URL 粘回本页即可换取令牌。
+            # 这样个人账号无需注册 Azure 应用，也不用创建 Entra 租户。
+            manual = using_public and not is_local
             if using_public:
                 redirect_uri = "http://localhost:53682/"
             else:
@@ -810,13 +807,16 @@ class Handler(BaseHTTPRequestHandler):
                 "redirect_uri": redirect_uri,
             }
             OD_STATES[state] = octx
-            if using_public:
+            if using_public and not manual:
                 ok, msg = oauth_callback.start(octx)
                 if not ok:
                     OD_STATES.pop(state, None)
                     return self._send(500, {"error": msg})
             url = onedrive.auth_url(client_id, redirect_uri, state, provider)
-            return self._send(200, {"url": url, "state": state, "provider": provider})
+            return self._send(200, {
+                "url": url, "state": state, "provider": provider,
+                "manual": manual, "redirect_uri": redirect_uri,
+            })
 
         if path == "/api/onedrive/callback":
             code = query.get("code", [""])[0]
@@ -847,6 +847,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/onedrive/status":
             return self._send(200, onedrive.status())
 
+        if path == "/api/onedrive/token/export":
+            """导出 token JSON（本机授权后复制到服务器用）"""
+            data = onedrive.load_tokens()
+            if not data:
+                return self._send(404, {"error": "尚未授权 OneDrive，没有可导出的 token"})
+            return self._send(200, data)
+
         if path == "/api/onedrive/mode":
             """检测当前访问模式：本机 vs 域名；公共凭据 vs 自定义"""
             cfg = load_cfg()
@@ -865,6 +872,7 @@ class Handler(BaseHTTPRequestHandler):
                 "using_public": using_public,
                 "public_callback": public_callback,
                 "needs_azure_app": (not is_local) and using_public,
+                "manual_code_mode": (not is_local) and using_public,
                 "recommended_redirect": public_callback,
             })
 
@@ -933,6 +941,38 @@ class Handler(BaseHTTPRequestHandler):
         elif not self._require_auth():
             return
 
+        if path == "/api/onedrive/token/import":
+            """导入 token JSON：直接粘贴或上传文件都走这里"""
+            try:
+                raw = body.get("token")
+                if isinstance(raw, str):
+                    data = json.loads(raw)
+                elif isinstance(raw, dict):
+                    data = raw
+                else:
+                    return self._send(400, {"error": "token 格式无效"})
+                required = ("access_token", "refresh_token", "client_id", "provider")
+                missing = [k for k in required if not data.get(k)]
+                if missing:
+                    return self._send(400, {"error": f"token 缺少字段: {', '.join(missing)}"})
+                if data.get("provider") not in ("global", "cn"):
+                    data["provider"] = "global"
+                onedrive.TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+                tmp = onedrive.TOKEN_FILE.with_suffix(".import.tmp")
+                tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                os.replace(tmp, onedrive.TOKEN_FILE)
+                try:
+                    os.chmod(onedrive.TOKEN_FILE, 0o600)
+                except OSError:
+                    pass
+                st = onedrive.status()
+                return self._send(200, {"ok": True, "status": st,
+                                        "message": "token 导入成功" if st.get("connected") else "token 已导入，但状态检查未通过"})
+            except (ValueError, TypeError) as exc:
+                return self._send(400, {"error": f"JSON 解析失败: {exc}"})
+            except Exception as exc:
+                return self._send(500, {"error": str(exc)[:200]})
+
         if path == "/api/auth/setup":
             if auth.is_configured():
                 return self._send(400, {"error": "账号已初始化"})
@@ -971,6 +1011,37 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b'{"ok":true}')
             return
+
+        if path == "/api/onedrive/manual-code":
+            """域名访问 + 公共凭据：粘贴浏览器地址栏里的回调 URL/授权码换取令牌"""
+            pasted = str(body.get("code", "")).strip()
+            # 支持粘贴整段回调 URL：http://localhost:53682/?code=...&state=...
+            if "://" in pasted:
+                parsed_paste = urllib.parse.urlparse(pasted)
+                q = urllib.parse.parse_qs(parsed_paste.query)
+                if q.get("code"):
+                    pasted = q["code"][0]
+                if q.get("state") and not body.get("state"):
+                    body["state"] = q["state"][0]
+            state = str(body.get("state", "")).strip()
+            if not pasted:
+                return self._send(400, {"error": "授权码为空，请复制地址栏中 code= 后面的内容"})
+            if state not in OD_STATES:
+                return self._send(400, {"error": "state 校验失败，请重新点「连接 OneDrive」发起授权"})
+            octx = OD_STATES.pop(state)
+            if time.time() - octx["time"] > 600:
+                return self._send(400, {"error": "授权请求已过期（10 分钟），请重新发起"})
+            try:
+                tokens = onedrive.exchange_code(
+                    pasted, octx["client_id"], octx["client_secret"],
+                    octx["redirect_uri"], octx["provider"],
+                )
+                if "access_token" not in tokens:
+                    raise RuntimeError(tokens.get("error_description", tokens.get("error", "未知错误")))
+                onedrive.save_tokens(tokens, octx["client_id"], octx["client_secret"], octx["provider"])
+            except Exception as exc:
+                return self._send(500, {"error": f"换取令牌失败：{exc}"})
+            return self._send(200, {"ok": True, "status": onedrive.status()})
 
         if path == "/api/config/cookie":
             site = body.get("site", "")

@@ -231,9 +231,9 @@
         <div id="folder-list" class="folder-list"></div>
         <button id="folder-select" class="btn btn-small btn-primary">选择当前目录</button>
       </div>
-      <!-- 访问模式提示：域名访问 + 公共凭据时，OAuth 会失败 -->
+      <!-- 访问模式提示：域名访问 + 公共凭据 → 用粘贴授权码方式 -->
       <div id="od-mode-warning" class="od-warning hidden">
-        <div class="od-warning-title">⚠ 域名访问需要注册 Azure 应用</div>
+        <div class="od-warning-title">ℹ 域名访问：用「粘贴授权码」连接，无需 Azure 应用</div>
         <div id="od-mode-detail"></div>
       </div>
       <label>下载画质</label>
@@ -243,7 +243,7 @@
       </select>
       <p class="hint">你的 EH 额度是 IP 制且当前可能受限。批量转存建议用标准画质，省额度；单本收藏想要高清再选原图。</p>
       <details class="advanced" id="od-advanced" open>
-        <summary>凭据模式（本机访问可跳过，域名访问必填）</summary>
+        <summary>凭据模式（可选：注册自己的 Azure 应用，实现自动回调）</summary>
         <div class="od-mode-info" id="od-mode-info"></div>
         <label>应用 ID (client_id)</label>
         <input id="cfg-od-client" type="text" placeholder="留空=内置公共凭据（仅 localhost 可用）">
@@ -252,7 +252,7 @@
         <label>回调地址 (redirect_uri)</label>
         <input id="cfg-od-redirect" type="text" placeholder="域名访问必填：https://eh.example.com/api/onedrive/callback">
         <div class="od-setup-steps">
-          <b>域名访问注册步骤（约 5 分钟）：</b>
+          <b>可选：域名访问自动化注册步骤（个人账号需先有 Azure 租户；否则直接用粘贴授权码，跳过这里）：</b>
           <ol>
             <li>打开 <a href="https://portal.azure.com/#blade/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" target="_blank">Azure 门户 → 应用注册</a>，点「新注册」</li>
             <li>名称随意（如 eh-archive），账户类型选「任何组织和个人 Microsoft 账户」</li>
@@ -264,6 +264,19 @@
         </div>
       </details>
       <p class="hint" id="od-hint"></p>
+      <details class="advanced" id="od-token-panel">
+        <summary>迁移授权令牌（本机授权一次，搬到服务器用）</summary>
+        <p class="hint" style="margin:4px 0 10px">
+          token 文件是普通 JSON，不绑定机器。在能正常授权的电脑上点「导出」，把内容贴到服务器的「导入」框即可，不用注册 Azure 应用。
+        </p>
+        <div style="display:flex;gap:8px;margin-bottom:10px">
+          <button id="btn-od-token-export" class="btn btn-small">导出本机 token</button>
+          <button id="btn-od-token-upload" class="btn btn-small">上传 token 文件</button>
+          <input id="od-token-file" type="file" accept=".json" style="display:none">
+        </div>
+        <textarea id="od-token-import" rows="4" placeholder="粘贴从本机导出的 token JSON…" style="width:100%;font:11px ui-monospace,monospace;padding:8px;border-radius:8px;background:var(--bg);border:1px solid var(--border);color:var(--text)"></textarea>
+        <button id="btn-od-token-import" class="btn btn-small btn-primary" style="margin-top:8px">导入 token</button>
+      </details>
     </section>
 
     <div class="drawer-footer">
@@ -282,6 +295,29 @@
       <div class="modal-eyebrow">HISTORY</div>
       <h2 style="margin:0 0 18px;font-size:19px">同步记录</h2>
       <div id="history-body"><div class="muted">加载中…</div></div>
+    </div>
+  </div>
+</div>
+
+<!-- 手动粘贴授权码（域名访问 + 内置公共凭据） -->
+<div id="od-manual-modal" class="modal hidden">
+  <div class="modal-backdrop" onclick="closeManualOAuth()"></div>
+  <div class="modal-card" style="width:min(680px,94vw)">
+    <button class="modal-close" onclick="closeManualOAuth()">×</button>
+    <div style="padding:26px 28px">
+      <div class="modal-eyebrow">ONEDRIVE AUTH</div>
+      <h2 style="margin:0 0 14px;font-size:19px">粘贴授权码完成连接</h2>
+      <div class="eh-note" style="margin-bottom:16px;line-height:1.8">
+        已打开微软登录窗口。登录后浏览器会跳到
+        <code id="od-manual-redirect">http://localhost:53682/</code>，
+        显示「无法访问此网站」也<b>属正常</b>——不要关闭窗口，直接复制<b>地址栏整段网址</b>，粘贴到下面：
+      </div>
+      <textarea id="od-manual-code" rows="4" placeholder="粘贴 http://localhost:53682/?code=...&amp;state=... 整段地址，或只粘贴 code 值"
+        style="width:100%;box-sizing:border-box;background:#121722;color:#eef0f5;border:1px solid #2b3242;border-radius:10px;padding:12px;font-family:monospace;font-size:12px"></textarea>
+      <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px">
+        <button class="btn" onclick="closeManualOAuth()">取消</button>
+        <button id="od-manual-submit" class="btn btn-primary">提交授权码</button>
+      </div>
     </div>
   </div>
 </div>
