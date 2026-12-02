@@ -166,9 +166,8 @@ def fetch_page_image(site, gid, token, page, cookie_str, quality="standard"):
     用标准画质（额度消耗小）；原图仅在 quality=original 且可用时用。
     """
     import urllib.request
-    # token 是画廊 token；需要先从画廊页拿到该页的 ptoken
-    _, gallery_html = probe.http_get(f"{site['host']}/g/{gid}/{token}/", cookie_str, site["host"])
-    pages = parse_gallery_pages(gallery_html)
+    # token 是画廊 token；需要先拿到该页的 ptoken（EH 每页 20 个缩略图，需翻页）
+    pages = get_all_pages(site, gid, token, cookie_str)
     if not pages:
         raise RuntimeError("未解析到图片页")
     target = next((p for p in pages if p["page"] == page), None)
@@ -196,21 +195,47 @@ def fetch_page_image(site, gid, token, page, cookie_str, quality="standard"):
     return data, ct
 
 
-def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original", progress=None):
+def get_all_pages(site, gid, token, cookie_str, progress=None):
+    """抓取画廊全部图片页（EH 每页只显示 20 个缩略图，需翻页）"""
+    import re
+    all_pages, seen = [], set()
+    p = 0
+    while True:
+        url = f"{site['host']}/g/{gid}/{token}/" + (f"?p={p}" if p else "")
+        _, html = probe.http_get(url, cookie_str, site["host"])
+        pages = parse_gallery_pages(html)
+        for pg in pages:
+            key = pg["page"]
+            if key not in seen:
+                seen.add(key)
+                all_pages.append(pg)
+        if progress:
+            progress(len(all_pages), p + 1)
+        # 判断是否还有下一页：<a href="...?p=p+1"
+        if not re.search(r'[?&]p=%d\b' % (p + 1), html):
+            break
+        p += 1
+        time.sleep(0.2)
+        if p > 50:  # 安全上限（50×20=1000 页）
+            break
+    all_pages.sort(key=lambda x: x["page"])
+    return all_pages
+
+
+def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original", progress=None, delay=0.15, cancel=None):
     """下载整个画廊并打包为 zip，返回 (成功图片数, 总页数)
 
     quality:
         original - 优先原图（fullimg.php），额度消耗大（10×MB）
         standard  - 标准画质（图片页展示图，通常 1280x），额度消耗小
+    delay: 每页之间的间隔秒数（默认 0.15；调小可加速，但过低可能触发风控）
     """
     if quality not in ("original", "standard"):
         quality = "original"
     import zipfile
     import io as _io
 
-    gallery_url = f"{site['host']}/g/{gid}/{token}/"
-    _, html = probe.http_get(gallery_url, cookie_str, site["host"])
-    pages = parse_gallery_pages(html)
+    pages = get_all_pages(site, gid, token, cookie_str)
     if not pages:
         raise RuntimeError("未解析到任何图片页（画廊可能已删除或需要登录）")
 
@@ -220,6 +245,8 @@ def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original",
     ok = 0
     with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED, compresslevel=4) as zf:
         for idx, p in enumerate(pages):
+            if cancel and cancel():
+                raise InterruptedError("用户取消")
             try:
                 info = get_gallery_page_token(site, gid, p["ptoken"], p["page"], cookie_str)
                 if quality == "original" and info["original"]:
@@ -244,7 +271,8 @@ def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original",
                 pass
             if progress:
                 progress(idx + 1, total)
-            time.sleep(0.15)
+            if delay > 0:
+                time.sleep(delay)
     if ok == 0:
         tmp_zip.unlink(missing_ok=True)
         raise RuntimeError("所有图片下载失败")

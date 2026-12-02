@@ -38,6 +38,10 @@
       <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
       <span>退出</span>
     </button>
+    <button id="btn-batch-mode" class="btn" title="批量选择画廊进行转存/下载/取消收藏">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="m9 12 2 2 4-4"/></svg>
+      <span>批量</span>
+    </button>
     <button id="btn-sync" class="btn btn-primary" title="① 第一步：访问 EH 站点抓取收藏夹列表、封面和元数据（不下载原图、不上传 OneDrive）">
       <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/></svg>
       <span>① 抓取收藏夹</span>
@@ -112,6 +116,14 @@
     </select>
   </div>
 
+  <div id="batchbar" class="batchbar hidden">
+    <span id="batch-count" class="muted">已选 0 个</span>
+    <button id="batch-all" class="btn btn-small">全选/取消</button>
+    <button id="batch-upload" class="btn btn-small btn-primary">批量转存</button>
+    <button id="batch-download" class="btn btn-small">批量下载</button>
+    <button id="batch-delete" class="btn btn-small btn-danger">批量取消收藏</button>
+    <button id="batch-exit" class="btn btn-small">退出批量</button>
+  </div>
   <div id="category-filters" class="filter-row"></div>
 
   <div class="result-line">
@@ -203,6 +215,9 @@
       <label>翻页间隔（秒）</label>
       <input id="cfg-delay" type="number" step="0.1" min="0.5" value="1.5">
       <p class="hint">EH 对频率敏感，建议不要低于 1 秒。表站/里站按 gid 自动去重。</p>
+      <label>转存下载页间隔（秒）</label>
+      <input id="cfg-download-delay" type="number" step="0.05" min="0" max="5" value="0.15">
+      <p class="hint">转存时每下一页图片等待的时间。默认 0.15 秒；设 0 最快，但过低可能触发 EH 风控或导致下载失败。建议 0.05–0.3。</p>
       <div class="toggle-row">
         <label class="toggle-label">定时同步</label>
         <label class="switch"><input id="cfg-sched-enabled" type="checkbox"><span class="slider"></span></label>

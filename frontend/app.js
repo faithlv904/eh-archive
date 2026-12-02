@@ -216,8 +216,82 @@ function render() {
       </div>
     </article>`;
   }).join('');
-  $$('.card').forEach((card) => { card.onclick = () => openModal(card.dataset.gid); });
+  $$('.card').forEach((card) => {
+    card.onclick = () => {
+      if (batchMode) toggleBatchSelect(card.dataset.gid, card);
+      else openModal(card.dataset.gid);
+    };
+    card.classList.toggle('selected', batchSelected.has(card.dataset.gid));
+  });
 }
+
+// ---- 批量操作 ----
+let batchMode = false;
+const batchSelected = new Set();
+function updateBatchBar() {
+  $('#batch-count').textContent = `已选 ${batchSelected.size} 个`;
+  $('#batch-upload').disabled = batchSelected.size === 0;
+  $('#batch-download').disabled = batchSelected.size === 0;
+  $('#batch-delete').disabled = batchSelected.size === 0;
+}
+function toggleBatchSelect(gid, card) {
+  if (batchSelected.has(gid)) { batchSelected.delete(gid); card.classList.remove('selected'); }
+  else { batchSelected.add(gid); card.classList.add('selected'); }
+  updateBatchBar();
+}
+function exitBatchMode() {
+  batchMode = false;
+  batchSelected.clear();
+  $('#batchbar').classList.add('hidden');
+  $('#btn-batch-mode').classList.remove('active');
+  $$('.card').forEach(c => c.classList.remove('selected'));
+}
+$('#btn-batch-mode').addEventListener('click', () => {
+  batchMode = !batchMode;
+  $('#batchbar').classList.toggle('hidden', !batchMode);
+  $('#btn-batch-mode').classList.toggle('active', batchMode);
+  if (!batchMode) exitBatchMode(); else updateBatchBar();
+});
+$('#batch-all').addEventListener('click', () => {
+  const cards = $$('.card');
+  if (batchSelected.size === cards.length) { batchSelected.clear(); }
+  else { cards.forEach(c => batchSelected.add(c.dataset.gid)); }
+  cards.forEach(c => c.classList.toggle('selected', batchSelected.has(c.dataset.gid)));
+  updateBatchBar();
+});
+$('#batch-upload').addEventListener('click', async () => {
+  const res = await api('/api/onedrive/upload-all', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ gids: [...batchSelected] }),
+  }).catch(e => { toast(e.message); return null; });
+  if (!res) return;
+  if (res.task) updateTaskBar(res.task);
+  $('#taskbar').classList.remove('hidden'); pollTask();
+  toast(`已提交 ${res.count} 个转存`);
+});
+$('#batch-download').addEventListener('click', async () => {
+  try {
+    const res = await api('/api/batch/download', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ gids: [...batchSelected] }),
+    });
+    updateTaskBar(res.task); $('#taskbar').classList.remove('hidden'); pollTask();
+    toast(`已提交 ${res.count} 个下载`);
+  } catch (err) { toast(err.message); }
+});
+$('#batch-delete').addEventListener('click', async () => {
+  if (!confirm(`确定取消收藏选中的 ${batchSelected.size} 个画廊吗？\n\n将删除本地数据；已转存的会同时删除 OneDrive 文件。此操作不可恢复。`)) return;
+  try {
+    const res = await api('/api/batch/delete', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ gids: [...batchSelected], delete_remote: true }),
+    });
+    updateTaskBar(res.task); $('#taskbar').classList.remove('hidden'); pollTask();
+    toast(`已提交 ${res.count} 个取消收藏`);
+    exitBatchMode();
+  } catch (err) { toast(err.message); }
+});
+$('#batch-exit').addEventListener('click', exitBatchMode);
 
 function openModal(gid) {
   const g = state.all.find((x) => x.gid === gid);
@@ -277,6 +351,7 @@ async function openSettings() {
     $('#cfg-delay').value = state.config.delay ?? 1.5;
     const sched = state.config.schedule || {};
     $('#cfg-max-pages').value = state.config.max_pages ?? 0;
+    $('#cfg-download-delay').value = state.config.download_delay ?? 0.15;
     $('#cfg-sched-enabled').checked = !!sched.enabled;
     $('#cfg-sched-hours').value = sched.interval_hours ?? 24;
     $('#cfg-next-sync').textContent = sched.enabled && sched.next_run
@@ -382,7 +457,10 @@ async function saveSettings() {
     }
     await api('/api/config/basic', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ max_pages: Number($('#cfg-max-pages').value) || 0 }),
+      body: JSON.stringify({
+        max_pages: Number($('#cfg-max-pages').value) || 0,
+        download_delay: Math.max(0, Number($('#cfg-download-delay').value) || 0),
+      }),
     });
     await api('/api/config/schedule', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -954,7 +1032,13 @@ $('#viewer-stage').addEventListener('touchend', (e) => {
   if (Math.abs(dx) > 50) viewerGo(dx < 0 ? 1 : -1);
   touchX = null;
 }, {passive:true});
-$('#task-dismiss').addEventListener('click', () => $('#taskbar').classList.add('hidden'));
+$('#task-dismiss').addEventListener('click', async () => {
+  try {
+    await api('/api/task/cancel', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
+    toast('已发送取消请求，任务将在当前步骤后停止');
+  } catch (err) { toast(`取消失败：${err.message}`); }
+  $('#taskbar').classList.add('hidden');
+});
 async function odOpen() {
   const gid = $('#btn-od-open').dataset.gid;
   try {

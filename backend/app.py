@@ -66,6 +66,7 @@ TASK = {
     "message": "",
     "started_at": None,
     "error": None,
+    "cancel_requested": False,
 }
 TASK_LOCK = threading.Lock()
 
@@ -198,6 +199,19 @@ def task_snapshot():
         return dict(TASK)
 
 
+def is_cancelled():
+    with TASK_LOCK:
+        return TASK.get("cancel_requested", False)
+
+
+def request_cancel():
+    with TASK_LOCK:
+        if not TASK["running"]:
+            return False
+        TASK["cancel_requested"] = True
+        return True
+
+
 def start_task(task_type, target):
     """统一的任务启动入口，手动与定时共用"""
     with TASK_LOCK:
@@ -214,6 +228,7 @@ def start_task(task_type, target):
             "message": "准备中",
             "started_at": time.time(),
             "error": None,
+            "cancel_requested": False,
         })
     threading.Thread(target=target, daemon=True).start()
     return True, task_snapshot()
@@ -293,6 +308,9 @@ def run_sync():
 
         all_items, seen = [], set()
         for site in sites:
+            if is_cancelled():
+                task_set(running=False, message="已取消", stage="已取消", started_at=None)
+                return
             cookie_str = eh_client.cookie_header(site["cookies"])
             def progress(page, count):
                 task_set(page=page, count=count, message=f"{site['label']} 抓取第 {page + 1} 页")
@@ -434,6 +452,10 @@ def run_upload(gids):
 
         total = len(gids)
         for idx, gid in enumerate(gids):
+            if is_cancelled():
+                task_set(running=False, message=f"已取消（完成 {idx}/{total}）", count=idx,
+                         stage="已取消", started_at=None)
+                return
             # 磁盘空间保护：低于阈值时停止，防止硬盘写满
             du = store.disk_usage(DATA_ROOT)
             if du.get("free_gb") is not None and du["free_gb"] < min_free_gb:
@@ -464,9 +486,11 @@ def run_upload(gids):
                         pct = int(done * 100 / allpages) if allpages else 0
                         task_set(message=f"{gid} 下载原图 {done}/{allpages}", stage="下载原图",
                                  percent=int(idx * 100 / total + pct / total) if total else pct)
+                    dl_delay = float(cfg.get("download_delay", 0.15))
                     ok, pages = eh_client.download_gallery(
                         site, gid, meta.get("token", ""), cookie_str,
-                        archive, quality=quality, progress=dl_progress,
+                        archive, quality=quality, progress=dl_progress, delay=dl_delay,
+                        cancel=is_cancelled,
                     )
                     task_set(message=f"{gid} 已打包 {ok}/{pages} 张，上传中", stage="打包完成")
 
@@ -480,6 +504,12 @@ def run_upload(gids):
                 # 上传成功后删除本地 zip（封面与元数据保留）
                 archive.unlink(missing_ok=True)
                 store.set_od_state(DATA_ROOT, gid, "done", remote_path=f"{remote_folder}/{filename}")
+            except InterruptedError:
+                # 用户取消：清理未完成的临时 zip，退出整个任务
+                archive.unlink(missing_ok=True)
+                task_set(running=False, message=f"已取消（完成 {idx}/{total}）",
+                         count=idx, stage="已取消", started_at=None)
+                return
             except Exception as exc:
                 store.set_od_state(DATA_ROOT, gid, "failed", error=str(exc))
                 task_set(message=f"{gid} 转存失败: {exc}")
@@ -558,6 +588,62 @@ def run_download_local(gid):
         task_set(running=False, error=str(exc), message=f"下载失败: {exc}")
 
 
+def run_download_batch(gids):
+    """批量从 OneDrive 下载 zip 到本地"""
+    total = len(gids)
+    ok_count = 0
+    try:
+        for idx, gid in enumerate(gids):
+            if is_cancelled():
+                task_set(running=False, message=f"已取消（完成 {idx}/{total}）", stage="已取消", started_at=None)
+                return
+            meta = store.load_meta(DATA_ROOT, gid) or {}
+            remote = (meta.get("onedrive") or {}).get("remote_path", "")
+            if not remote:
+                continue
+            task_set(message=f"下载 {gid}（{idx+1}/{total}）", count=idx+1, total=total,
+                     stage="下载到本地", percent=int(idx*100/total))
+            try:
+                onedrive.download_file(remote, store.archive_path(DATA_ROOT, gid))
+                ok_count += 1
+            except Exception as exc:
+                print(f"[批量下载] {gid} 失败: {exc}")
+        sync_history.add("download", count=ok_count, gids=gids,
+                         detail=f"批量下载到本地：{ok_count}/{total} 个")
+        task_set(running=False, message=f"批量下载完成：{ok_count}/{total}", count=total,
+                 total=total, stage="完成", percent=100, started_at=None)
+    except Exception as exc:
+        task_set(running=False, error=str(exc), message=f"批量下载失败: {exc}")
+
+
+def run_delete_batch(gids, delete_remote):
+    """批量取消收藏：删本地数据 + 可选删 OneDrive 文件"""
+    total = len(gids)
+    ok_count = 0
+    for idx, gid in enumerate(gids):
+        if is_cancelled():
+            task_set(running=False, message=f"已取消（完成 {idx}/{total}）", stage="已取消", started_at=None)
+            return
+        task_set(message=f"取消收藏 {gid}（{idx+1}/{total}）", count=idx+1, total=total,
+                 stage="取消收藏", percent=int(idx*100/total))
+        meta = store.load_meta(DATA_ROOT, gid) or {}
+        od = meta.get("onedrive") or {}
+        if delete_remote and od.get("state") == "done" and od.get("remote_path"):
+            try:
+                onedrive.delete_remote(od["remote_path"])
+            except Exception as exc:
+                print(f"[批量删除] {gid} 云端删除失败: {exc}")
+                continue  # 云端没删成，保留本地
+        store.delete_gallery(DATA_ROOT, gid)
+        import shutil
+        shutil.rmtree(DATA_ROOT / "_cache" / gid, ignore_errors=True)
+        ok_count += 1
+    sync_history.add("delete", count=ok_count, gids=gids,
+                     detail=f"批量取消收藏：{ok_count}/{total} 个")
+    task_set(running=False, message=f"批量取消收藏完成：{ok_count}/{total}", count=total,
+             total=total, stage="完成", percent=100, started_at=None)
+
+
 def run_verify():
     """核对远端（双向）：
     1) 本地标 done 的 → 检查 OneDrive 上是否真在
@@ -593,6 +679,9 @@ def run_verify():
                  if (i.get("onedrive") or {}).get("state") == "done"]
         checked, missing, ok = 0, 0, 0
         for idx, item in enumerate(items):
+            if is_cancelled():
+                task_set(running=False, message=f"已取消（核对 {idx}/{len(items)}）", stage="已取消", started_at=None)
+                return
             gid = item["gid"]
             remote = (item.get("onedrive") or {}).get("remote_path", "")
             task_set(message=f"核对 {gid}（{idx + 1}/{len(items)}）", count=idx + 1)
@@ -729,6 +818,7 @@ class Handler(BaseHTTPRequestHandler):
                 "proxy": mask_proxy(cfg.get("proxy", "")),
                 "max_pages": cfg.get("max_pages", 0),
                 "delay": cfg.get("delay", 1.5),
+                "download_delay": cfg.get("download_delay", 0.15),
                 "min_free_gb": cfg.get("min_free_gb", 5),
                 "schedule": sched_info,
                 "onedrive": {
@@ -1208,6 +1298,30 @@ class Handler(BaseHTTPRequestHandler):
             save_cfg(cfg)
             return self._send(200, {"ok": True, "site": site})
 
+        if path == "/api/batch/download":
+            gids = [str(g).strip() for g in (body.get("gids") or []) if str(g).isdigit()]
+            if not gids:
+                return self._send(400, {"error": "没有选中画廊"})
+            ok, snap = start_task("batch_download", lambda: run_download_batch(gids))
+            if not ok:
+                return self._send(409, {"error": "已有任务在运行", "task": snap})
+            return self._send(200, {"ok": True, "count": len(gids), "task": snap})
+
+        if path == "/api/batch/delete":
+            gids = [str(g).strip() for g in (body.get("gids") or []) if str(g).isdigit()]
+            delete_remote = bool(body.get("delete_remote", True))
+            if not gids:
+                return self._send(400, {"error": "没有选中画廊"})
+            ok, snap = start_task("batch_delete", lambda: run_delete_batch(gids, delete_remote))
+            if not ok:
+                return self._send(409, {"error": "已有任务在运行", "task": snap})
+            return self._send(200, {"ok": True, "count": len(gids), "task": snap})
+
+        if path == "/api/task/cancel":
+            ok = request_cancel()
+            return self._send(200, {"ok": ok, "task": task_snapshot(),
+                                    "message": "已发送取消请求" if ok else "当前没有运行中的任务"})
+
         if path == "/api/sync":
             ok, snap = start_task("sync", run_sync)
             if not ok:
@@ -1292,8 +1406,11 @@ class Handler(BaseHTTPRequestHandler):
             cfg = load_cfg()
             if "max_pages" in body:
                 cfg["max_pages"] = max(0, int(body["max_pages"]))
+            if "download_delay" in body:
+                cfg["download_delay"] = max(0, min(5, float(body["download_delay"])))
             save_cfg(cfg)
-            return self._send(200, {"ok": True, "max_pages": cfg["max_pages"]})
+            return self._send(200, {"ok": True, "max_pages": cfg.get("max_pages", 0),
+                                    "download_delay": cfg.get("download_delay", 0.15)})
 
         if path == "/api/config/storage":
             cfg = load_cfg()
@@ -1344,14 +1461,24 @@ class Handler(BaseHTTPRequestHandler):
             if not status_result.get("connected"):
                 return self._send(400, {"error": "请先授权 OneDrive"})
             only_failed = bool(body.get("only_failed", False))
-            gids = []
-            for item in store.list_all(DATA_ROOT):
-                od = item.get("onedrive") or {}
-                if od.get("state") == "done":
-                    continue
-                if only_failed and od.get("state") != "failed":
-                    continue
-                gids.append(item["gid"])
+            specified = [str(g).strip() for g in (body.get("gids") or []) if str(g).isdigit()]
+            if specified:
+                # 批量选择：只转存指定的，仍跳过已 done
+                gids = []
+                for gid in specified:
+                    meta = store.load_meta(DATA_ROOT, gid)
+                    if not meta or (meta.get("onedrive") or {}).get("state") == "done":
+                        continue
+                    gids.append(gid)
+            else:
+                gids = []
+                for item in store.list_all(DATA_ROOT):
+                    od = item.get("onedrive") or {}
+                    if od.get("state") == "done":
+                        continue
+                    if only_failed and od.get("state") != "failed":
+                        continue
+                    gids.append(item["gid"])
             if not gids:
                 return self._send(200, {"ok": True, "message": "没有需要转存的画廊", "count": 0})
             ok, snap = start_upload(gids)
