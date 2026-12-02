@@ -103,3 +103,11 @@ refresh_token 会自动续期，正常可用几个月到一年。
 6. 把应用 ID、密码值、回调地址填到设置页对应三栏，保存
 
 **只抓取收藏夹、看封面不需要这些**——只有用 OneDrive 转存时才需要。
+
+### 方案 C：域名页面直接粘贴授权码（新增，同样免 Azure）
+
+从 `https://eh.example.com` 点「连接 OneDrive」→ 登录微软并同意 → 浏览器跳到 `http://localhost:53682/?code=...&state=...` 显示「无法访问此网站」（正常）→ 复制**地址栏整段网址**粘回网页弹窗 → 「提交授权码」即可。授权码 10 分钟内有效、只能用一次。
+
+### 关于 Azure 门户的「Microsoft Services 租户」报错
+
+个人 Microsoft 账号登录 `portal.azure.com` 会落到默认租户 **Microsoft Services**（`f8cdef31-a31e-4b4a-93e4-5f571e91255a`），报「所选的用户账户在租户 Microsoft Services 中不存在 / 无法访问应用程序 74658136-14ec-4630-ad9b-26e160ff0fc6」。这是微软设计如此——该租户没有可管理的目录，**不是密码错了、也不需要把账号加为外部用户**。个人账号请走方案 A 或 C，不用注册 Azure 应用；方案 B 需要先创建自己的 Azure 订阅/Entra 租户。
