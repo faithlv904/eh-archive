@@ -600,7 +600,7 @@ def auto_verify_remote(gids, cfg):
     return len(already), todo
 
 
-def _pipeline_download(gid, meta, cfg, sites, site_map, method, dltype, total, idx, progress_state):
+def _pipeline_download(gid, meta, cfg, sites, site_map, method, dltype, total, idx, progress_state, io_guard=None):
     """流水线下载阶段：下载单本画廊 zip 到 pipeline 目录，返回 zip 路径"""
     archive = store.archive_path(DATA_ROOT, gid)
     site_key = meta.get("source_site", "e")
@@ -636,20 +636,10 @@ def _pipeline_download(gid, meta, cfg, sites, site_map, method, dltype, total, i
             def heartbeat():
                 PROGRESS_TS["at"] = time.time()  # 单页开始/重试都打卡，避免慢页被误判卡死
 
-            # IO 背压：PSI 压力大时暂停提交新下载，保护小磁盘机器
-            import io_guard as _io_guard
-            guard = _io_guard.IOGuard(
-                high=float(cfg.get("io_guard_high", 55)),
-                low=float(cfg.get("io_guard_low", 20)),
-                enabled=bool(cfg.get("io_guard_enabled", True)),
-                on_pause=heartbeat,  # 暂停期间也打卡，看门狗不误判卡死
-                on_event=lambda paused, psi: track_set(
-                    "download", stage="等待IO缓解" if paused else "下载原图"),
-            )
             eh_client.download_gallery(site, gid, meta.get("token", ""), cookie_str,
                                        archive, quality=quality, progress=dl_progress,
                                        delay=dl_delay, cancel=is_cancelled, workers=workers,
-                                       heartbeat=heartbeat, io_guard=guard)
+                                       heartbeat=heartbeat, io_guard=io_guard)
     return archive
 
 
@@ -690,6 +680,18 @@ def run_upload(gids, method="pages", dltype="res"):
         done_counter = {"n": 0}
         failed = []
 
+        # 全局 IO 背压：下载(写盘)与上传(读盘)共用同一实例，
+        # 压力高时两边都暂停，避免"下载停了但上传还在猛读"导致 IO 继续冲高
+        import io_guard as _io_guard
+        io_guard = _io_guard.IOGuard(
+            high=float(cfg.get("io_guard_high", 55)),
+            low=float(cfg.get("io_guard_low", 20)),
+            enabled=bool(cfg.get("io_guard_enabled", True)),
+            on_pause=lambda: PROGRESS_TS.__setitem__("at", time.time()),
+            on_event=lambda paused, psi: track_set(
+                "download", stage="等待IO缓解" if paused else "下载原图"),
+        )
+
         def downloader():
             try:
                 for idx, gid in enumerate(gids):
@@ -710,7 +712,8 @@ def run_upload(gids, method="pages", dltype="res"):
                         task_set(message=f"下载 {gid}（{idx + 1}/{total}）", count=done_counter["n"],
                                  total=total, stage="下载中")
                         path = _pipeline_download(gid, meta, cfg, sites, site_map,
-                                                  method, dltype, total, idx, done_counter)
+                                                  method, dltype, total, idx, done_counter,
+                                                  io_guard=io_guard)
                         track_set("download", stage="已下载", percent=100)
                         try:
                             work_q.put((gid, path), timeout=3)
@@ -757,7 +760,8 @@ def run_upload(gids, method="pages", dltype="res"):
                                  percent=int((done_counter["n"] * 100 + pct) / total) if total else pct)
                     task_set(message=f"上传 {gid}", stage="上传 OneDrive",
                              count=done_counter["n"], total=total)
-                    onedrive.upload_file(str(path), remote_folder, filename, progress=up_progress)
+                    onedrive.upload_file(str(path), remote_folder, filename, progress=up_progress,
+                                         io_guard=io_guard)
                     path.unlink(missing_ok=True)
                     store.set_od_state(DATA_ROOT, gid, "done", remote_path=f"{remote_folder}/{filename}")
                     track_set("upload", stage="已完成", percent=100)

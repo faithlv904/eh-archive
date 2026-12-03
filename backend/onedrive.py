@@ -283,7 +283,7 @@ def upload_small(local_path, remote_path, token, timeout=120):
     return json.loads(body.decode("utf-8", errors="replace"))
 
 
-def upload_large(local_path, remote_path, token, progress=None):
+def upload_large(local_path, remote_path, token, progress=None, io_guard=None):
     graph = _graph_base()
     session_url = f"{graph}/me/drive/root:/{urllib.parse.quote(remote_path)}:/createUploadSession"
     body = json.dumps({
@@ -305,6 +305,9 @@ def upload_large(local_path, remote_path, token, progress=None):
     with open(local_path, "rb") as f:
         offset = 0
         while offset < total:
+            # IO 背压：读下一片前检查系统压力，与下载共用同一实例
+            if io_guard:
+                io_guard.wait_if_needed()
             chunk = f.read(CHUNK_SIZE)
             if not chunk:
                 break
@@ -330,7 +333,7 @@ def upload_large(local_path, remote_path, token, progress=None):
     return {"name": Path(remote_path).name, "size": total}
 
 
-def upload_file(local_path, remote_folder, filename, progress=None):
+def upload_file(local_path, remote_folder, filename, progress=None, io_guard=None):
     token, err = get_access_token()
     if err:
         raise RuntimeError(err)
@@ -339,7 +342,7 @@ def upload_file(local_path, remote_folder, filename, progress=None):
     size = Path(local_path).stat().st_size
     if size <= SIMPLE_UPLOAD_LIMIT:
         return upload_small(local_path, remote_path, token)
-    return upload_large(local_path, remote_path, token, progress)
+    return upload_large(local_path, remote_path, token, progress, io_guard=io_guard)
 
 
 def safe_filename(name):
