@@ -663,6 +663,10 @@ def run_upload(gids, method="pages", dltype="res"):
                             work_q.put((gid, path))  # 上传线程还在，正常等待
                     except InterruptedError:
                         break
+                    except eh_client.GalleryGone as exc:
+                        # 画廊已从 EH 删除：标 gone（永久状态），不算普通失败
+                        store.set_od_state(DATA_ROOT, gid, "gone", error=str(exc))
+                        print(f"[转存] {gid} 已从 EH 删除，标记 gone")
                     except Exception as exc:
                         store.set_od_state(DATA_ROOT, gid, "failed", error=f"下载失败: {exc}")
                         failed.append(f"{gid}: {exc}")
@@ -685,7 +689,7 @@ def run_upload(gids, method="pages", dltype="res"):
                     up_title = (meta.get("title") or meta.get("title_jpn") or f"gid {gid}")[:80]
                     track_set("upload", gid=gid, title=up_title, stage="上传中", percent=0,
                               index=done_counter["n"] + 1, total=total)
-                    filename = f"{gid}_{meta.get('title', 'gallery')[:60]}.zip".replace("/", "_").replace("\\", "_")
+                    filename = onedrive.safe_filename(f"{gid}_{meta.get('title', 'gallery')[:80]}") + ".zip"
                     def up_progress(done, allbytes):
                         pct = int(done * 100 / allbytes) if allbytes else 0
                         track_set("upload", stage="上传 OneDrive", percent=pct)
@@ -770,7 +774,7 @@ def run_upload_with_sync(gids, method='pages', dltype='res'):
         # 重新读取需要转存的 gid（新抓取的收藏可能有新画廊）
         if not gids:
             gids = [i["gid"] for i in store.list_all(DATA_ROOT)
-                    if (i.get("onedrive") or {}).get("state") not in ("done",)]
+                    if (i.get("onedrive") or {}).get("state") not in ("done", "gone")]
     else:
         sync_history.add("sync", count=len(store.list_all(DATA_ROOT)),
                          detail="转存前检查：收藏夹数据新鲜，跳过抓取",
@@ -1243,7 +1247,7 @@ class Handler(BaseHTTPRequestHandler):
             if not archive.exists():
                 return self._send(404, {"error": "本地 zip 不存在，请先点「下载到本地」"})
             meta = store.load_meta(DATA_ROOT, gid) or {}
-            filename = f"{gid}_{meta.get('title', 'gallery')[:50]}.zip".replace("/", "_").replace("\\\\", "_")
+            filename = onedrive.safe_filename(f"{gid}_{meta.get('title', 'gallery')[:80]}") + ".zip"
             self.send_response(200)
             self.send_header("Content-Type", "application/zip")
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
@@ -1732,14 +1736,14 @@ class Handler(BaseHTTPRequestHandler):
                 for gid in specified:
                     meta = store.load_meta(DATA_ROOT, gid)
                     st = (meta.get("onedrive") or {}).get("state") if meta else None
-                    if not meta or st in ("done", "uploading"):
+                    if not meta or st in ("done", "uploading", "gone"):
                         continue
                     gids.append(gid)
             else:
                 gids = []
                 for item in store.list_all(DATA_ROOT):
                     od = item.get("onedrive") or {}
-                    if od.get("state") in ("done", "uploading"):
+                    if od.get("state") in ("done", "uploading", "gone"):
                         continue
                     if only_failed and od.get("state") != "failed":
                         continue

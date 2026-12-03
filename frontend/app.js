@@ -205,11 +205,13 @@ function render() {
     const odState = (g.onedrive || {}).state;
     const odBadge = odState === 'done'
       ? '<span class="card-od">☁ 已转存</span>'
-      : odState === 'failed'
-        ? '<span class="card-badge od-failed">转存失败</span>'
-        : odState === 'uploading'
-          ? '<span class="card-badge" style="color:var(--warning)">⟳ 转存中…</span>'
-          : '';
+      : odState === 'gone'
+        ? '<span class="card-badge od-gone">已下架</span>'
+        : odState === 'failed'
+          ? '<span class="card-badge od-failed">转存失败</span>'
+          : odState === 'uploading'
+            ? '<span class="card-badge" style="color:var(--warning)">⟳ 转存中…</span>'
+            : '';
     return `<article class="card" data-gid="${g.gid}">
       <div class="card-media">${media}${badge}${site}${odBadge}</div>
       <div class="card-body">
@@ -309,9 +311,13 @@ function openModal(gid) {
     ['页数', g.filecount || '?'],
     ['评分', g.rating || '—'],
     ['状态', g.state || 'pending'],
-    ['OneDrive', ({ done: '已转存', failed: '转存失败', uploading: '上传中', pending: '未转存' })[odState] || '未转存'],
+    ['OneDrive', ({ done: '已转存', gone: '原画廊已从 EH 删除', failed: '转存失败', uploading: '上传中', pending: '未转存' })[odState] || '未转存'],
     ['GID', g.gid],
   ];
+  const odErr = (g.onedrive || {}).error;
+  if (odErr && (odState === 'failed' || odState === 'gone' || odState === 'missing')) {
+    meta.push(['失败原因', odErr]);
+  }
   $('#modal-meta').innerHTML = meta.map(([k, v]) =>
     `<div class="meta-item"><div class="meta-key">${k}</div><div class="meta-val">${escapeHtml(v)}</div></div>`
   ).join('');

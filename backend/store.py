@@ -175,7 +175,7 @@ def has_archive(data_root, gid):
 def set_od_state(data_root, gid, state, remote_path=None, error=None):
     """记录 OneDrive 同步状态，写入 meta.json 的 onedrive 字段
 
-    state: pending | uploading | done | failed | missing
+    state: pending | uploading | done | failed | missing | gone（原画廊已从 EH 删除）
     """
     meta = load_meta(data_root, gid) or {}
     od = {

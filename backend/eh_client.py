@@ -286,6 +286,10 @@ def archive_request(site, gid, token, cookie_str, dltype="res"):
     raise RuntimeError("未能解析归档下载链接（EH 页面结构可能变化）")
 
 
+class GalleryGone(Exception):
+    """画廊已从 EH 删除（HTTP 404）——永久失败，无需重试"""
+
+
 def get_all_pages(site, gid, token, cookie_str, progress=None):
     """抓取画廊全部图片页（EH 每页只显示 20 个缩略图，需翻页）"""
     import re
@@ -298,6 +302,13 @@ def get_all_pages(site, gid, token, cookie_str, progress=None):
             try:
                 _, html = probe.http_get(url, cookie_str, site["host"])
                 break
+            except urllib.error.HTTPError as exc:
+                if exc.code == 404:
+                    raise GalleryGone(f"画廊已从 EH 删除（404）: gid={gid}") from exc
+                if attempt < 2:
+                    time.sleep(1.5 * (attempt + 1))
+                else:
+                    raise
             except Exception:
                 if attempt < 2:
                     time.sleep(1.5 * (attempt + 1))

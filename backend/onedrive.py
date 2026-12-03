@@ -342,6 +342,18 @@ def upload_file(local_path, remote_folder, filename, progress=None):
     return upload_large(local_path, remote_path, token, progress)
 
 
+def safe_filename(name):
+    """清理 OneDrive 文件名中的非法字符（Graph API 会拒绝 | : * ? < > \" 等）。
+    同时去掉控制字符、压缩连续空格、限制长度。
+    """
+    import re as _re
+    s = str(name)
+    # OneDrive/Windows 非法字符
+    s = _re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", s)
+    s = _re.sub(r"\s+", " ", s).strip(" ._")
+    return s[:180] or "gallery"
+
+
 def delete_remote(remote_path):
     token, err = get_access_token()
     if err:
