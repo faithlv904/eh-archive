@@ -675,10 +675,15 @@ def run_upload(gids, method="pages", dltype="res"):
         total = len(gids)
         pipeline_dir = DATA_ROOT / "_pipeline"
         pipeline_dir.mkdir(parents=True, exist_ok=True)
+        serial_mode = bool(cfg.get("serial_mode", False))  # 串行模式：下载完等上传完再下一本
         work_q = queue.Queue(maxsize=1)   # 缓冲 1 本：下载领先上传最多 1 本
         dl_done = threading.Event()
+        upload_done = threading.Event()   # 串行模式：上传完成信号
+        upload_done.set()                 # 初始为已完成
         done_counter = {"n": 0}
         failed = []
+        if serial_mode:
+            print("[转存] 串行模式：下载完等上传完再下一本，避免IO竞争")
 
         # 全局 IO 背压：下载(写盘)与上传(读盘)共用同一实例，
         # 压力高时两边都暂停，避免"下载停了但上传还在猛读"导致 IO 继续冲高
@@ -721,6 +726,12 @@ def run_upload(gids, method="pages", dltype="res"):
                             if is_cancelled():
                                 break
                             work_q.put((gid, path))  # 上传线程还在，正常等待
+                        if serial_mode:
+                            # 串行：等这一本上传完再下载下一本，IO 只有单向
+                            upload_done.wait()
+                            upload_done.clear()
+                            if is_cancelled():
+                                break
                     except InterruptedError:
                         break
                     except eh_client.GalleryGone as exc:
@@ -743,6 +754,8 @@ def run_upload(gids, method="pages", dltype="res"):
                     continue
                 gid, path = item
                 if is_cancelled():
+                    if serial_mode:
+                        upload_done.set()  # 放行等待中的下载线程，避免死锁
                     break
                 try:
                     meta = store.load_meta(DATA_ROOT, gid) or {}
@@ -770,6 +783,9 @@ def run_upload(gids, method="pages", dltype="res"):
                     store.set_od_state(DATA_ROOT, gid, "failed", error=f"上传失败: {exc}")
                     failed.append(f"{gid}: {exc}")
                     path.unlink(missing_ok=True)
+                finally:
+                    if serial_mode:
+                        upload_done.set()  # 串行：通知下载线程可继续下一本（成功失败都要放行）
 
         import threading as _threading
         # 看门狗：进度超过阈值无推进 → 自动中断，避免大画廊卡死永久挂起
@@ -1131,6 +1147,7 @@ class Handler(BaseHTTPRequestHandler):
                 "download_delay": cfg.get("download_delay", 0.15),
                 "download_workers": cfg.get("download_workers", 2),
                 "stall_timeout_sec": cfg.get("stall_timeout_sec", 600),
+                "serial_mode": cfg.get("serial_mode", False),
                 "io_guard_enabled": cfg.get("io_guard_enabled", True),
                 "io_guard_high": cfg.get("io_guard_high", 55),
                 "io_guard_low": cfg.get("io_guard_low", 20),
@@ -1763,6 +1780,8 @@ class Handler(BaseHTTPRequestHandler):
                 cfg["download_workers"] = max(1, min(16, int(body["download_workers"])))
             if "stall_timeout_sec" in body:
                 cfg["stall_timeout_sec"] = max(60, min(3600, int(body["stall_timeout_sec"])))
+            if "serial_mode" in body:
+                cfg["serial_mode"] = bool(body["serial_mode"])
             if "io_guard_enabled" in body:
                 cfg["io_guard_enabled"] = bool(body["io_guard_enabled"])
             if "io_guard_high" in body:

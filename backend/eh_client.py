@@ -327,7 +327,7 @@ def get_all_pages(site, gid, token, cookie_str, progress=None):
             break
         p += 1
         time.sleep(0.2)
-        if p > 50:  # 安全上限（50×20=1000 页）
+        if p > 500:  # 安全上限（500×20=10000 页）；旧值50导致1165页画廊被截断到1020
             break
     all_pages.sort(key=lambda x: x["page"])
     return all_pages
@@ -398,18 +398,18 @@ def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original",
     if tmp_zip.exists() and tmp_zip.stat().st_size > 0:
         try:
             with zipfile.ZipFile(tmp_zip, "r") as zf_old:
-                bad = zf_old.testzip()  # 校验已写数据完整性
-                if bad is None:
-                    for name in zf_old.namelist():
-                        m = _re.match(r"^(\d+)\.", name)
-                        if m:
-                            existing_pages.add(int(m.group(1)))
-                            bytes_done += zf_old.getinfo(name).file_size
-                    resume_mode = bool(existing_pages)
-                    if resume_mode:
-                        print(f"[续传] {gid}: 已有 {len(existing_pages)}/{total} 页，跳过已下载")
-                else:
-                    print(f"[续传] {gid}: 检测到损坏页 {bad}，放弃续传从头下载")
+                # 不调 testzip()——它会对1.25GB内容做全量CRC校验，
+                # 在IO脆弱的小机器上既慢又可能因中断误判损坏、删掉进度。
+                # 只读中央目录（namelist）判断结构完整即可，数据完整性由
+                # 后续 OneDrive 上传 + 最终校验保证。
+                for name in zf_old.namelist():
+                    m = _re.match(r"^(\d+)\.", name)
+                    if m:
+                        existing_pages.add(int(m.group(1)))
+                        bytes_done += zf_old.getinfo(name).file_size
+                resume_mode = bool(existing_pages)
+                if resume_mode:
+                    print(f"[续传] {gid}: 已有 {len(existing_pages)}/{total} 页，跳过已下载")
         except (zipfile.BadZipFile, OSError) as exc:
             print(f"[续传] {gid}: zip.tmp 无法读取({exc})，放弃续传从头下载")
         if not resume_mode:

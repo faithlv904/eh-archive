@@ -238,6 +238,8 @@
       <label>卡死检测阈值（秒）</label>
       <input id="cfg-stall-timeout" type="number" step="30" min="60" max="3600" value="600">
       <p class="hint">进度超过这个时间没有任何推进，自动中断任务并报错，避免大画廊卡死永久挂起。默认 600 秒（10分钟）。判定的是「连续无进度」时长，不是任务总时长——一直在大下载不会被中断。</p>
+      <label style="display:flex;align-items:center;gap:8px"><input id="cfg-serial-mode" type="checkbox"> 串行模式（下载完等上传完再下一本，IO 更平稳但更慢）</label>
+      <p class="hint">小磁盘 IO 瓶颈的服务器建议开启：避免下载和上传互相抢 IO、背压反复暂停。IO 充裕可关闭以提速。</p>
       <label style="display:flex;align-items:center;gap:8px"><input id="cfg-io-guard" type="checkbox" checked> IO 压力保护（暂停下载等 IO 缓解）</label>
       <p class="hint">监测 /proc/pressure/io：压力超过阈值暂停提交新下载，降到低阈值恢复。小磁盘服务器强烈建议开启。读不到 PSI 时自动降级为不暂停。</p>
       <div style="display:flex;gap:10px;align-items:center">
