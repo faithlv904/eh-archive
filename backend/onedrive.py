@@ -361,13 +361,20 @@ def list_files(path=""):
     graph = _graph_base()
     rel = urllib.parse.quote(path.strip("/"))
     url = f"{graph}/me/drive/root:/{rel}:/children" if rel else f"{graph}/me/drive/root/children"
-    _, body = _graph_request("GET", url, token, timeout=60)
-    data = json.loads(body.decode("utf-8", errors="replace"))
-    files = [
-        {"name": it["name"], "size": it.get("size", 0),
-         "webUrl": it.get("webUrl", ""), "path": (path.strip("/") + "/" + it["name"]).strip("/")}
-        for it in data.get("value", []) if "file" in it
-    ]
+    files = []
+    pages = 0
+    while url:
+        _, body = _graph_request("GET", url, token, timeout=60)
+        data = json.loads(body.decode("utf-8", errors="replace"))
+        files.extend(
+            {"name": it["name"], "size": it.get("size", 0),
+             "webUrl": it.get("webUrl", ""), "path": (path.strip("/") + "/" + it["name"]).strip("/")}
+            for it in data.get("value", []) if "file" in it
+        )
+        pages += 1
+        url = data.get("@odata.nextLink", "")  # Graph 分页：默认每页约200个
+        if pages > 100:  # 安全上限（20000 个文件）
+            break
     return {"path": path, "files": files}
 
 

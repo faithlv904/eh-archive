@@ -369,22 +369,38 @@ def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original",
     done_count = 0
     workers = max(1, min(16, int(workers)))
 
+    # 滚动窗口：同时最多 workers 个在飞，完成一个立即显示进度并补下一个。
+    # 避免"先全提交再收结果"导致进度集中跳动 + 一次性建 N 个 future。
     with ThreadPoolExecutor(max_workers=workers) as ex:
-        futures = {}
-        for p in pages:
-            if cancel and cancel():
-                raise InterruptedError("用户取消")
-            fut = ex.submit(_download_one_page, site, gid, p, cookie_str, quality)
-            futures[fut] = p["page"]
-            if delay > 0:
-                time.sleep(delay)
-        for fut in as_completed(futures):
-            r = fut.result()
-            done_count += 1
-            if r:
-                results[r[0]] = (r[1], r[2])
-            if progress:
-                progress(done_count, total)
+        pending = set()
+        it = iter(pages)
+        def submit_next():
+            for p in it:
+                if cancel and cancel():
+                    raise InterruptedError("用户取消")
+                fut = ex.submit(_download_one_page, site, gid, p, cookie_str, quality)
+                pending.add(fut)
+                if delay > 0:
+                    time.sleep(delay)
+                return True
+            return False
+        # 填满窗口
+        for _ in range(workers):
+            if not submit_next():
+                break
+        while pending:
+            # 等待窗口中任意一个完成
+            finished = as_completed(list(pending))
+            for fut in finished:
+                r = fut.result()
+                pending.discard(fut)
+                done_count += 1
+                if r:
+                    results[r[0]] = (r[1], r[2])
+                if progress:
+                    progress(done_count, total)
+                # 完成一个立即补一个
+                submit_next()
 
     ok = 0
     with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED, compresslevel=4) as zf:

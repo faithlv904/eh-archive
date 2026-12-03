@@ -719,8 +719,13 @@ def run_upload(gids, method="pages", dltype="res"):
             task_set(running=False, message=f"已取消（完成 {ok}/{total}）", count=ok,
                      stage="已取消", started_at=None)
             return
-        sync_history.add("upload", count=ok, gids=gids,
-                         detail=f"转存到 OneDrive 完成：{ok}/{total} 个画廊（流水线）",
+        detail = f"转存到 OneDrive 完成：{ok}/{total} 个画廊（流水线）"
+        if failed:
+            # 失败原因直接写进 detail，历史记录里可见（extra 前端不显示）
+            detail += "；失败：" + " | ".join(failed[:5])
+            if len(failed) > 5:
+                detail += f" 等{len(failed)}个"
+        sync_history.add("upload", count=ok, gids=gids, detail=detail,
                          extra={"quality": quality, "folder": remote_folder,
                                 "failed": failed[:10]})
         msg = f"转存完成：{ok}/{total} 个画廊"
