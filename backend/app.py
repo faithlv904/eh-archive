@@ -1877,6 +1877,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 gids = []
                 # 一键转存过滤超大漫画（页数阈值可设，默认500；0=不过滤）
+                cfg = load_cfg()
                 max_pages_filter = float(cfg.get("max_pages_filter", 500))
                 skipped_big = 0
                 for item in store.list_all(DATA_ROOT):
