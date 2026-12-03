@@ -395,12 +395,8 @@ async function openSettings() {
         : mode.recommended_redirect;
       if (mode.needs_azure_app) {
         warn.classList.remove('hidden');
-        $('#od-mode-detail').innerHTML =
-          `你正在通过 <b>${escapeHtml(mode.host)}</b> 访问（非本机）。内置公共凭据的回调是 <code>http://localhost:53682/</code>，会跳回你自己的设备。<br>` +
-          `点顶部「连接 OneDrive」→ 登录微软同意后，把地址栏整段网址粘回弹窗即可，<b>不需要注册 Azure 应用</b>。<br>` +
-          `个人 Microsoft 账号登录 Azure 门户会落到「Microsoft Services」租户、无法注册应用；想要全自动回调才需要自己的 Azure 应用（回调填 <code>${escapeHtml(mode.recommended_redirect)}</code>）。`;
         info.innerHTML = '<span class="muted">当前模式：域名访问 + 公共凭据 → 用「粘贴授权码」方式授权，无需 Azure 应用</span>';
-        $('#od-hint').textContent = '域名访问：点「连接 OneDrive」→ 登录微软 → 复制地址栏网址粘回弹窗，无需注册 Azure 应用。';
+        $('#od-hint').textContent = `域名访问（${mode.host}）：点「连接 OneDrive」→ 登录微软 → 把地址栏整段网址粘回弹窗，无需注册 Azure 应用。`;
       } else if (mode.is_local) {
         warn.classList.add('hidden');
         info.innerHTML = '<span class="muted">当前模式：本机访问 → 可直接用内置公共凭据，不用注册 Azure 应用。</span>';
@@ -415,13 +411,13 @@ async function openSettings() {
       e: ['ipb_member_id', 'ipb_pass_hash', 'star'],
       ex: ['ipb_member_id', 'ipb_pass_hash', 'igneous', 'star'],
     };
-    $('#cookie-forms').innerHTML = Object.keys(required).map((site) => {
+    $('#cookie-forms').innerHTML = '<div class="cookie-grid">' + Object.keys(required).map((site) => {
       const existing = state.config.sites?.[site]?.cookies || {};
       return `<div class="site-block"><h4>${site === 'ex' ? '里站 EXHENTAI' : '表站 E-HENTAI'}</h4>` +
         required[site].map((k) =>
           `<label>${k}</label><input type="password" id="cookie-${site}-${k}" value="${escapeHtml(existing[k] || '')}" placeholder="${existing[k] ? '已保存，留空不修改' : ''}" autocomplete="off">`
         ).join('') + `</div>`;
-    }).join('');
+    }).join('') + '</div>';
     $('#settings').classList.remove('hidden');
     document.body.style.overflow = 'hidden';
   } catch (err) { toast(`读取配置失败：${err.message}`); }

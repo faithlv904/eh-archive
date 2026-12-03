@@ -224,39 +224,33 @@
 
     <section class="setting-section">
       <div class="section-head"><span class="section-icon">◷</span><h3>同步</h3></div>
-      <label>每站最多抓取页数（EH 每页约 50 个）</label>
-      <input id="cfg-max-pages" type="number" step="1" min="0" value="0" placeholder="0 = 抓全部">
-      <p class="hint" style="color:var(--warning)">当前设为 2 = 只抓 100 个。填 0 表示抓全部收藏（近 200 个请填 0 或 5）。</p>
-      <label>翻页间隔（秒）</label>
-      <input id="cfg-delay" type="number" step="0.1" min="0.5" value="1.5">
-      <p class="hint">EH 对频率敏感，建议不要低于 1 秒。表站/里站按 gid 自动去重。</p>
-      <label>转存下载页间隔（秒）</label>
-      <input id="cfg-download-delay" type="number" step="0.05" min="0" max="5" value="0.15">
-      <p class="hint">每页任务提交间隔。默认 0.15 秒；设 0 最快，但过低可能触发 EH 风控。建议 0.05–0.3。</p>
-      <label>并发下载数</label>
-      <input id="cfg-download-workers" type="number" step="1" min="1" max="16" value="2">
-      <label>卡死检测阈值（秒）</label>
-      <input id="cfg-stall-timeout" type="number" step="30" min="60" max="3600" value="600">
-      <p class="hint">进度超过这个时间没有任何推进，自动中断任务并报错，避免大画廊卡死永久挂起。默认 600 秒（10分钟）。判定的是「连续无进度」时长，不是任务总时长——一直在大下载不会被中断。</p>
-      <label style="display:flex;align-items:center;gap:8px"><input id="cfg-serial-mode" type="checkbox"> 串行模式（下载完等上传完再下一本，IO 更平稳但更慢）</label>
-      <p class="hint">小磁盘 IO 瓶颈的服务器建议开启：避免下载和上传互相抢 IO、背压反复暂停。IO 充裕可关闭以提速。</p>
-      <label style="display:flex;align-items:center;gap:8px"><input id="cfg-io-guard" type="checkbox" checked> IO 压力保护（暂停下载等 IO 缓解）</label>
-      <p class="hint">监测 /proc/pressure/io：压力超过阈值暂停提交新下载，降到低阈值恢复。小磁盘服务器强烈建议开启。读不到 PSI 时自动降级为不暂停。</p>
-      <div style="display:flex;gap:10px;align-items:center">
-        <span class="muted" style="white-space:nowrap">暂停阈值</span>
-        <input id="cfg-io-high" type="number" step="5" min="5" max="100" value="55" style="width:70px"> %
-        <span class="muted" style="white-space:nowrap">恢复阈值</span>
-        <input id="cfg-io-low" type="number" step="5" min="1" max="90" value="20" style="width:70px"> %
+      <!-- max-pages 隐藏：默认抓全部，用户无需接触；由 JS 保持默认值 0 -->
+      <input id="cfg-max-pages" type="hidden" value="0">
+      <div class="setting-row2">
+        <div><label>翻页间隔（秒）</label><input id="cfg-delay" type="number" step="0.1" min="0.5" value="1.5"></div>
+        <div><label>下载页间隔（秒）</label><input id="cfg-download-delay" type="number" step="0.05" min="0" max="5" value="0.15"></div>
+        <div><label>并发下载数</label><input id="cfg-download-workers" type="number" step="1" min="1" max="16" value="2"></div>
+        <div><label>卡死检测（秒）</label><input id="cfg-stall-timeout" type="number" step="30" min="60" max="3600" value="600"></div>
       </div>
-      <p class="hint">同时下载几页图片。默认 2，调高更快但更易触发风控；建议 1–4。</p>
-      <div class="toggle-row">
-        <label class="toggle-label">定时同步</label>
-        <label class="switch"><input id="cfg-sched-enabled" type="checkbox"><span class="slider"></span></label>
-      </div>
-      <label>同步间隔（小时）</label>
-      <input id="cfg-sched-hours" type="number" step="0.5" min="0.5" max="720" value="24">
-      <p class="hint" id="sched-hint">定时同步在应用运行时生效。</p>
-      <p class="hint" id="cfg-next-sync" style="color:var(--accent)"></p>
+      <label class="setting-chk"><input id="cfg-serial-mode" type="checkbox" checked> 串行模式（下载完再上传，IO 更平稳）</label>
+      <label class="setting-chk"><input id="cfg-io-guard" type="checkbox" checked> IO 压力保护（压力大时暂停）</label>
+      <details class="advanced">
+        <summary>高级：IO 阈值与定时同步</summary>
+        <p class="hint">并发数建议 1–4；卡死检测判定「连续无进度」时长，不是任务总时长。</p>
+        <div class="threshold-row">
+          <span>暂停</span><input id="cfg-io-high" type="number" step="5" min="5" max="100" value="55"> %
+          <span>恢复</span><input id="cfg-io-low" type="number" step="5" min="1" max="90" value="20"> %
+        </div>
+        <p class="hint">读不到 PSI 时自动降级为不暂停。</p>
+        <div class="toggle-row">
+          <label class="toggle-label">定时同步</label>
+          <label class="switch"><input id="cfg-sched-enabled" type="checkbox"><span class="slider"></span></label>
+        </div>
+        <label>同步间隔（小时）</label>
+        <input id="cfg-sched-hours" type="number" step="0.5" min="0.5" max="720" value="24">
+        <p class="hint" id="sched-hint">定时同步在应用运行时生效。</p>
+        <p class="hint" id="cfg-next-sync" style="color:var(--accent)"></p>
+      </details>
     </section>
 
     <section class="setting-section">
@@ -287,10 +281,9 @@
         <div id="folder-list" class="folder-list"></div>
         <button id="folder-select" class="btn btn-small btn-primary">选择当前目录</button>
       </div>
-      <!-- 访问模式提示：域名访问 + 公共凭据 → 用粘贴授权码方式 -->
-      <div id="od-mode-warning" class="od-warning hidden">
-        <div class="od-warning-title">ℹ 域名访问：用「粘贴授权码」连接，无需 Azure 应用</div>
-        <div id="od-mode-detail"></div>
+      <!-- 访问模式提示：精简为一行，详细步骤见 od-hint -->
+      <div id="od-mode-warning" class="od-note hidden">
+        💡 域名访问用「粘贴授权码」连接，<b>无需 Azure 应用</b>。
       </div>
       <label>下载画质</label>
       <select id="cfg-od-quality" class="sort-select" style="width:100%;margin-bottom:10px">

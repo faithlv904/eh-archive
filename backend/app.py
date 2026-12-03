@@ -675,7 +675,7 @@ def run_upload(gids, method="pages", dltype="res"):
         total = len(gids)
         pipeline_dir = DATA_ROOT / "_pipeline"
         pipeline_dir.mkdir(parents=True, exist_ok=True)
-        serial_mode = bool(cfg.get("serial_mode", False))  # 串行模式：下载完等上传完再下一本
+        serial_mode = bool(cfg.get("serial_mode", True))  # 串行模式：下载完等上传完再下一本
         work_q = queue.Queue(maxsize=1)   # 缓冲 1 本：下载领先上传最多 1 本
         dl_done = threading.Event()
         upload_done = threading.Event()   # 串行模式：上传完成信号
@@ -1147,7 +1147,7 @@ class Handler(BaseHTTPRequestHandler):
                 "download_delay": cfg.get("download_delay", 0.15),
                 "download_workers": cfg.get("download_workers", 2),
                 "stall_timeout_sec": cfg.get("stall_timeout_sec", 600),
-                "serial_mode": cfg.get("serial_mode", False),
+                "serial_mode": cfg.get("serial_mode", True),
                 "io_guard_enabled": cfg.get("io_guard_enabled", True),
                 "io_guard_high": cfg.get("io_guard_high", 55),
                 "io_guard_low": cfg.get("io_guard_low", 20),
