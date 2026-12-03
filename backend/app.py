@@ -689,8 +689,6 @@ def run_upload(gids, method="pages", dltype="res"):
         serial_mode = bool(cfg.get("serial_mode", True))  # 串行模式：下载完等上传完再下一本
         work_q = queue.Queue(maxsize=1)   # 缓冲 1 本：下载领先上传最多 1 本
         dl_done = threading.Event()
-        upload_done = threading.Event()   # 串行模式：上传完成信号
-        upload_done.set()                 # 初始为已完成
         done_counter = {"n": 0}
         failed = []
         if serial_mode:
@@ -738,9 +736,9 @@ def run_upload(gids, method="pages", dltype="res"):
                                 break
                             work_q.put((gid, path))  # 上传线程还在，正常等待
                         if serial_mode:
-                            # 串行：等这一本上传完再下载下一本，IO 只有单向
-                            upload_done.wait()
-                            upload_done.clear()
+                            # 串行：等队列里这一本被上传线程取走并处理完（task_done）
+                            # 用 queue.join() 而非 Event，避免初始set/clear时序竞态
+                            work_q.join()
                             if is_cancelled():
                                 break
                     except InterruptedError:
@@ -764,11 +762,9 @@ def run_upload(gids, method="pages", dltype="res"):
                         break
                     continue
                 gid, path = item
-                if is_cancelled():
-                    if serial_mode:
-                        upload_done.set()  # 放行等待中的下载线程，避免死锁
-                    break
                 try:
+                    if is_cancelled():
+                        break
                     meta = store.load_meta(DATA_ROOT, gid) or {}
                     up_title = (meta.get("title") or meta.get("title_jpn") or f"gid {gid}")[:80]
                     track_set("upload", gid=gid, title=up_title, stage="上传中", percent=0,
@@ -795,8 +791,8 @@ def run_upload(gids, method="pages", dltype="res"):
                     failed.append(f"{gid}: {exc}")
                     path.unlink(missing_ok=True)
                 finally:
-                    if serial_mode:
-                        upload_done.set()  # 串行：通知下载线程可继续下一本（成功失败都要放行）
+                    # 必须 task_done，否则下载线程的 work_q.join() 永久阻塞
+                    work_q.task_done()
 
         import threading as _threading
         # 看门狗：进度超过阈值无推进 → 自动中断，避免大画廊卡死永久挂起
