@@ -640,14 +640,15 @@ def _pipeline_download(gid, meta, cfg, sites, site_map, method, dltype, total, i
                 # 抓页数列表阶段：明确显示进度，不再让用户以为是下载卡住
                 track_set("download", stage=f"抓取页数列表 {page_no} 页", percent=0)
                 task_set(message=f"{gid} 抓取页数列表 {page_no} 页（已找到 {found} 张）",
-                         stage="抓取页数列表", count=done_counter["n"], total=total)
+                         stage="抓取页数列表", count=progress_state["n"], total=total)
 
             eh_client.download_gallery(site, gid, meta.get("token", ""), cookie_str,
                                        archive, quality=quality, progress=dl_progress,
                                        delay=dl_delay, cancel=is_cancelled, workers=workers,
                                        heartbeat=heartbeat, io_guard=io_guard,
                                        use_fadvise=bool(cfg.get("fadvise_enabled", False)),
-                                       list_progress=list_progress)
+                                       list_progress=list_progress,
+                                       pages_cache_dir=str(DATA_ROOT / "_pages_cache"))
     return archive
 
 

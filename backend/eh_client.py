@@ -290,12 +290,34 @@ class GalleryGone(Exception):
     """画廊已从 EH 删除（HTTP 404）——永久失败，无需重试"""
 
 
-def get_all_pages(site, gid, token, cookie_str, progress=None, heartbeat=None):
+def get_all_pages(site, gid, token, cookie_str, progress=None, heartbeat=None,
+                  cache_dir=None, cache_ttl=24 * 3600):
     """抓取画廊全部图片页（EH 每页只显示 20 个缩略图，需翻页）
     progress: 回调 (已翻页数, 已收集图片数)，让前端显示"抓列表 x 页"
     heartbeat: 心跳回调，翻页期间定期打卡，避免看门狗误判卡死
+    cache_dir/caches_ttl: 页数列表缓存（24h 内复用，过期删除重抓），避免1165页画廊每次翻59页
     """
     import re
+    import json as _json
+    from pathlib import Path as _Path
+
+    # ---- 页数列表缓存：24h 内直接复用，过期删除重抓 ----
+    cache_file = None
+    if cache_dir:
+        cache_file = _Path(cache_dir) / f"{gid}.json"
+        try:
+            if cache_file.exists() and time.time() - cache_file.stat().st_mtime < cache_ttl:
+                cached = _json.loads(cache_file.read_text(encoding="utf-8"))
+                if isinstance(cached, list) and cached:
+                    print(f"[缓存] {gid}: 复用页数列表 {len(cached)} 页（<24h）")
+                    if progress:
+                        progress(0, len(cached))
+                    return cached
+            elif cache_file.exists():
+                cache_file.unlink(missing_ok=True)  # 过期删除（懒删除）
+        except (OSError, ValueError, TypeError):
+            pass  # 缓存损坏则忽略，走正常抓取
+
     all_pages, seen = [], set()
     p = 0
     while True:
@@ -337,6 +359,14 @@ def get_all_pages(site, gid, token, cookie_str, progress=None, heartbeat=None):
         if p > 500:  # 安全上限（500×20=10000 页）；旧值50导致1165页画廊被截断到1020
             break
     all_pages.sort(key=lambda x: x["page"])
+    # 写入缓存（失败不影响主流程）
+    if cache_file:
+        try:
+            cache_file.parent.mkdir(parents=True, exist_ok=True)
+            cache_file.write_text(_json.dumps(all_pages, ensure_ascii=False), encoding="utf-8")
+            print(f"[缓存] {gid}: 页数列表已缓存 {len(all_pages)} 页（24h）")
+        except OSError:
+            pass
     return all_pages
 
 
@@ -369,7 +399,7 @@ def _download_one_page(site, gid, p, cookie_str, quality, retries=2, heartbeat=N
     return None
 
 
-def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original", progress=None, delay=0.15, cancel=None, workers=2, heartbeat=None, io_guard=None, use_fadvise=False, list_progress=None):
+def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original", progress=None, delay=0.15, cancel=None, workers=2, heartbeat=None, io_guard=None, use_fadvise=False, list_progress=None, pages_cache_dir=None):
     """下载整个画廊并打包为 zip（并发加速），返回 (成功图片数, 总页数)
 
     workers: 并发下载线程数（默认 2；调高更快但更易触发风控）
@@ -381,7 +411,8 @@ def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original",
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
     pages = get_all_pages(site, gid, token, cookie_str,
-                          progress=list_progress, heartbeat=heartbeat)
+                          progress=list_progress, heartbeat=heartbeat,
+                          cache_dir=pages_cache_dir)
     if not pages:
         raise RuntimeError("未解析到任何图片页（画廊可能已删除或需要登录）")
 
