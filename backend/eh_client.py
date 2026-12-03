@@ -362,7 +362,7 @@ def _download_one_page(site, gid, p, cookie_str, quality, retries=2, heartbeat=N
     return None
 
 
-def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original", progress=None, delay=0.15, cancel=None, workers=2, heartbeat=None, io_guard=None):
+def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original", progress=None, delay=0.15, cancel=None, workers=2, heartbeat=None, io_guard=None, use_fadvise=False):
     """下载整个画廊并打包为 zip（并发加速），返回 (成功图片数, 总页数)
 
     workers: 并发下载线程数（默认 2；调高更快但更易触发风控）
@@ -442,6 +442,9 @@ def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original",
                         tmp_page = page_file.with_suffix(".part")
                         tmp_page.write_bytes(data)
                         tmp_page.replace(page_file)
+                        if use_fadvise:
+                            import fadvise as _fadvise
+                            _fadvise.dontneed(page_file)  # 回收脏页，避免集中 writeback
                         bytes_done += len(data)
                         ok += 1
                         del r, data, tmp_page

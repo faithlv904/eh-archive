@@ -242,6 +242,8 @@
           <span>恢复</span><input id="cfg-io-low" type="number" step="5" min="1" max="90" value="20"> %
         </div>
         <p class="hint">读不到 PSI 时自动降级为不暂停。</p>
+        <label class="setting-chk"><input id="cfg-fadvise" type="checkbox"> 写盘后立即回收缓存（fadvise，实验性，默认关）</label>
+        <p class="hint">每张图写完就让内核释放缓存，避免脏页堆积。可能反而加重 IO 阻塞，请先实测再开。</p>
         <div class="toggle-row">
           <label class="toggle-label">定时同步</label>
           <label class="switch"><input id="cfg-sched-enabled" type="checkbox"><span class="slider"></span></label>

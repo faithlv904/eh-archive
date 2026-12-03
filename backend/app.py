@@ -639,7 +639,8 @@ def _pipeline_download(gid, meta, cfg, sites, site_map, method, dltype, total, i
             eh_client.download_gallery(site, gid, meta.get("token", ""), cookie_str,
                                        archive, quality=quality, progress=dl_progress,
                                        delay=dl_delay, cancel=is_cancelled, workers=workers,
-                                       heartbeat=heartbeat, io_guard=io_guard)
+                                       heartbeat=heartbeat, io_guard=io_guard,
+                                       use_fadvise=bool(cfg.get("fadvise_enabled", False)))
     return archive
 
 
@@ -1148,6 +1149,7 @@ class Handler(BaseHTTPRequestHandler):
                 "download_workers": cfg.get("download_workers", 2),
                 "stall_timeout_sec": cfg.get("stall_timeout_sec", 600),
                 "serial_mode": cfg.get("serial_mode", True),
+                "fadvise_enabled": cfg.get("fadvise_enabled", False),
                 "io_guard_enabled": cfg.get("io_guard_enabled", True),
                 "io_guard_high": cfg.get("io_guard_high", 55),
                 "io_guard_low": cfg.get("io_guard_low", 20),
@@ -1782,6 +1784,8 @@ class Handler(BaseHTTPRequestHandler):
                 cfg["stall_timeout_sec"] = max(60, min(3600, int(body["stall_timeout_sec"])))
             if "serial_mode" in body:
                 cfg["serial_mode"] = bool(body["serial_mode"])
+            if "fadvise_enabled" in body:
+                cfg["fadvise_enabled"] = bool(body["fadvise_enabled"])
             if "io_guard_enabled" in body:
                 cfg["io_guard_enabled"] = bool(body["io_guard_enabled"])
             if "io_guard_high" in body:

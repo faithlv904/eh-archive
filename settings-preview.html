@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>设置页紧凑版 - UI 预览</title>
+<style>
+:root {
+  --bg:#0c0e13; --bg-2:#11141b; --surface:#171b24; --surface-2:#1e2330; --surface-3:#262c3a;
+  --border:#2a3040; --border-light:#384054; --text:#eef0f5; --text-2:#b7bdcc; --muted:#7d8598;
+  --accent:#7c8cff; --accent-2:#a78bfa; --success:#5ddba0; --warning:#f5b544; --danger:#f0738b;
+}
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; padding:24px; }
+.banner { max-width:470px; margin:0 auto 16px; padding:12px 14px; background:rgba(124,140,255,.1); border:1px solid var(--accent); border-radius:10px; font-size:12px; color:var(--text-2); }
+.banner b { color:var(--accent); }
+.drawer-card { position:relative; width:min(470px,96vw); margin:0 auto; padding:20px 22px; background:var(--surface); border:1px solid var(--border-light); border-radius:14px; box-shadow:0 16px 48px rgba(0,0,0,.45); }
+.drawer-head { display:flex; align-items:center; gap:10px; padding-bottom:14px; border-bottom:1px solid var(--border); }
+.drawer-head h2 { margin:0; font-size:18px; }
+.drawer-head .ver { margin-left:auto; font-size:10px; color:var(--muted); }
+.setting-section { margin-top:18px; padding-bottom:16px; border-bottom:1px solid var(--border); }
+.setting-section:last-child { border-bottom:none; padding-bottom:0; }
+.section-head { display:flex; align-items:center; gap:8px; margin-bottom:10px; }
+.section-head h3 { margin:0; font-size:13px; }
+.section-icon { color:var(--accent); font-size:15px; }
+.section-head .side { margin-left:auto; font-size:11px; color:var(--accent); }
+.setting-section label { display:block; font-size:11px; color:var(--muted); margin:0 0 4px; }
+.setting-section input[type=text],.setting-section input[type=number],.setting-section input[type=password],.setting-section select {
+  width:100%; padding:6px 9px; margin-bottom:8px; background:var(--bg-2); border:1px solid var(--border);
+  border-radius:7px; color:var(--text); font-size:12px; outline:none;
+}
+.setting-section input:focus { border-color:var(--accent); }
+.hint { font-size:10px; color:var(--muted); line-height:1.5; margin:2px 0 8px; }
+/* 紧凑版 Cookie：两站并排，输入框更矮 */
+.cookie-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+.site-block { padding:10px; background:var(--bg-2); border:1px solid var(--border); border-radius:8px; }
+.site-block h4 { margin:0 0 8px; font-size:11px; color:var(--accent); letter-spacing:.03em; }
+.site-block label { font-size:10px; margin-bottom:2px; }
+.site-block input { padding:5px 8px !important; margin-bottom:6px !important; font-size:11px !important; }
+/* 紧凑版同步：两列布局，高级项折叠 */
+.row2 { display:grid; grid-template-columns:1fr 1fr; gap:0 10px; }
+.toggle-row { display:flex; align-items:center; justify-content:space-between; padding:6px 0; }
+.toggle-row label { margin:0; font-size:11px; color:var(--text-2); }
+.chk { display:flex; align-items:center; gap:7px; padding:5px 0; font-size:11px; color:var(--text-2); cursor:pointer; }
+.chk input { accent-color:var(--accent); }
+details.adv { margin-top:8px; }
+details.adv summary { font-size:11px; color:var(--accent); cursor:pointer; padding:4px 0; }
+.thresholds { display:flex; gap:8px; align-items:center; font-size:11px; color:var(--muted); padding:4px 0 6px; }
+.thresholds input { width:56px !important; margin:0 !important; }
+/* OneDrive 提示精简为一行 */
+.od-note { font-size:10px; color:var(--muted); padding:6px 9px; background:var(--bg-2); border:1px solid var(--border); border-radius:7px; margin-bottom:8px; }
+.od-note b { color:var(--accent-2); }
+.folder-picker { display:flex; gap:8px; }
+.folder-picker input { flex:1; }
+.folder-picker .btn { padding:6px 10px; background:var(--surface-2); border:1px solid var(--border); border-radius:7px; color:var(--text-2); font-size:11px; }
+.changelog { max-width:470px; margin:20px auto 0; padding:14px 16px; background:var(--surface); border:1px solid var(--border); border-radius:12px; font-size:12px; color:var(--text-2); }
+.changelog h3 { margin:0 0 8px; font-size:13px; color:var(--text); }
+.changelog li { margin:5px 0; }
+.changelog .old { color:var(--danger); text-decoration:line-through; }
+.changelog .new { color:var(--success); }
+</style>
+</head>
+<body>
+
+<div class="banner">📐 <b>UI 预览</b>：这是紧凑版设置抽屉的模拟效果，未改动真实代码。红色标注为删除项，绿色为新默认值。</div>
+
+<div class="drawer-card">
+  <div class="drawer-head">
+    <span style="color:var(--accent)">◇</span>
+    <h2>设置</h2>
+    <span class="ver">v preview</span>
+  </div>
+
+  <section class="setting-section">
+    <div class="section-head"><span class="section-icon">⌁</span><h3>网络</h3></div>
+    <label>代理地址</label>
+    <input type="text" placeholder="http://127.0.0.1:7897" value="">
+    <p class="hint">海外服务器留空即直连；修改后需重启。</p>
+  </section>
+
+  <section class="setting-section">
+    <div class="section-head"><span class="section-icon">◈</span><h3>EH Cookie</h3><span class="side">快速获取助手 ↗</span></div>
+    <div class="cookie-grid">
+      <div class="site-block">
+        <h4>表站 E-HENTAI</h4>
+        <label>ipb_member_id</label><input type="password" value="••••••••">
+        <label>ipb_pass_hash</label><input type="password" value="••••••••">
+        <label>star</label><input type="password" value="••••••">
+      </div>
+      <div class="site-block">
+        <h4>里站 EXHENTAI</h4>
+        <label>ipb_member_id</label><input type="password" value="••••••••">
+        <label>ipb_pass_hash</label><input type="password" value="••••••••">
+        <label>igneous</label><input type="password" value="••••••••">
+        <label>star</label><input type="password" value="••••••">
+      </div>
+    </div>
+    <p class="hint" style="margin-top:8px">支持整段粘贴自动拆分；带星号的是已保存值，留空表示不修改。</p>
+  </section>
+
+  <section class="setting-section">
+    <div class="section-head"><span class="section-icon">◷</span><h3>同步</h3></div>
+    <!-- 删除项已隐藏 -->
+    <div class="row2">
+      <div><label>翻页间隔（秒）</label><input type="number" value="1.5"></div>
+      <div><label>下载页间隔（秒）</label><input type="number" value="0.15"></div>
+      <div><label>并发下载数</label><input type="number" value="2"></div>
+      <div><label>卡死检测（秒）</label><input type="number" value="600"></div>
+    </div>
+    <label class="chk"><input type="checkbox" checked> 串行模式（下载完再上传，IO 更平稳）</label>
+    <label class="chk"><input type="checkbox" checked> IO 压力保护（压力大时暂停）</label>
+    <details class="adv">
+      <summary>高级：IO 阈值与定时同步</summary>
+      <div class="thresholds"><span>暂停</span><input type="number" value="55">%<span>恢复</span><input type="number" value="20">%</div>
+      <label class="chk"><input type="checkbox"> 定时同步</label>
+      <label>同步间隔（小时）</label><input type="number" value="24">
+    </details>
+  </section>
+
+  <section class="setting-section">
+    <div class="section-head"><span class="section-icon">▣</span><h3>存储</h3></div>
+    <div class="row2">
+      <div><label>磁盘最低剩余（GB）</label><input type="number" value="5"></div>
+    </div>
+  </section>
+
+  <section class="setting-section">
+    <div class="section-head"><span class="section-icon">☁</span><h3>OneDrive</h3></div>
+    <label>账号类型</label>
+    <select><option>个人版 / Microsoft 365（推荐）</option></select>
+    <label>保存文件夹</label>
+    <div class="folder-picker"><input type="text" value="EH Archive"><button class="btn">浏览</button></div>
+    <div class="od-note">💡 域名访问用「粘贴授权码」连接，<b>无需 Azure 应用</b>。</div>
+    <label>下载画质</label>
+    <select><option>标准画质（1280x，额度消耗小）</option></select>
+    <details class="adv">
+      <summary>高级：凭据模式 / 回调地址</summary>
+      <p class="hint">留空使用内置公共凭据。域名访问需填 redirect_uri。</p>
+    </details>
+  </section>
+</div>
+
+<div class="changelog">
+  <h3>本次紧凑版改动</h3>
+  <ul>
+    <li>EH Cookie：表站/里站<span class="new">并排两列</span>，输入框变矮，整体高度约减半</li>
+    <li>同步：<span class="old">每站最多抓取页数</span><span class="new">隐藏（默认抓全部）</span>；输入框两列排布</li>
+    <li>串行模式 <span class="new">默认开启</span>、IO 压力保护 <span class="new">默认开启</span></li>
+    <li>IO 阈值、定时同步收进<span class="new">「高级」折叠</span>，不常用不占地方</li>
+    <li>OneDrive：<span class="old">大段红框域名提示</span> → <span class="new">一行小提示</span></li>
+    <li>各区块间距收紧，hint 文字精简</li>
+  </ul>
+</div>
+
+</body>
+</html>

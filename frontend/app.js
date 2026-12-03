@@ -362,6 +362,7 @@ async function openSettings() {
     $('#cfg-stall-timeout').value = state.config.stall_timeout_sec ?? 600;
     $('#cfg-serial-mode').checked = !!state.config.serial_mode;
     $('#cfg-io-guard').checked = state.config.io_guard_enabled !== false;
+    $('#cfg-fadvise').checked = !!state.config.fadvise_enabled;
     $('#cfg-io-high').value = state.config.io_guard_high ?? 55;
     $('#cfg-io-low').value = state.config.io_guard_low ?? 20;
     $('#cfg-sched-enabled').checked = !!sched.enabled;
@@ -472,6 +473,7 @@ async function saveSettings() {
         stall_timeout_sec: Math.max(60, Math.min(3600, Number($('#cfg-stall-timeout').value) || 600)),
         serial_mode: $('#cfg-serial-mode').checked,
         io_guard_enabled: $('#cfg-io-guard').checked,
+        fadvise_enabled: $('#cfg-fadvise').checked,
         io_guard_high: Math.max(5, Math.min(100, Number($('#cfg-io-high').value) || 55)),
         io_guard_low: Math.max(1, Math.min(90, Number($('#cfg-io-low').value) || 20)),
       }),
