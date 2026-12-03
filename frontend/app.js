@@ -164,7 +164,7 @@ function renderCategoryFilters() {
     cats.map(([c, n]) =>
       `<button class="chip ${state.activeCategory === c ? 'active' : ''}" data-cat="${escapeHtml(c)}">${escapeHtml(c)}<span class="chip-count">${n}</span></button>`
     ).join('');
-  $$('.chip').forEach((btn) => {
+  $$('#category-filters .chip').forEach((btn) => {
     btn.onclick = () => {
       state.activeCategory = btn.dataset.cat || null;
       renderCategoryFilters();
