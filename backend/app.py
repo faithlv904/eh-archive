@@ -171,6 +171,18 @@ def init_runtime():
         print(f"[初始化] 也可读取文件 data/.setup_token")
         print(f"[初始化] 或在编排里配置 EH_USER / EH_PASSWORD 环境变量")
         print(f"{'=' * 56}\n")
+    # 修复卡住的 uploading 状态：上次转存被中断（取消/重启）时可能残留
+    try:
+        fixed = 0
+        for item in store.list_all(DATA_ROOT):
+            if (item.get("onedrive") or {}).get("state") == "uploading":
+                store.set_od_state(DATA_ROOT, item["gid"], "pending",
+                                   error="上次转存被中断，已重置为待转存")
+                fixed += 1
+        if fixed:
+            print(f"[启动] 已重置 {fixed} 个卡在上传中的画廊为待转存")
+    except Exception as exc:
+        print(f"[启动] 修复上传状态失败: {exc}")
     # 定期自动刷新 OneDrive token（守护线程，随进程退出）
     threading.Thread(target=token_refresh_loop, daemon=True).start()
 
@@ -216,7 +228,19 @@ def request_cancel():
         if not TASK["running"]:
             return False
         TASK["cancel_requested"] = True
-        return True
+    # 把该任务标记的 uploading 重置为 pending，避免永久卡住
+    try:
+        fixed = 0
+        for item in store.list_all(DATA_ROOT):
+            if (item.get("onedrive") or {}).get("state") == "uploading":
+                store.set_od_state(DATA_ROOT, item["gid"], "pending",
+                                   error="任务已取消，重置为待转存")
+                fixed += 1
+        if fixed:
+            print(f"[取消] 已重置 {fixed} 个上传中状态")
+    except Exception:
+        pass
+    return True
 
 
 def queue_snapshot():
@@ -522,8 +546,10 @@ def auto_verify_remote(gids, cfg):
     return len(already), todo
 
 
-def run_upload(gids):
-    """后台任务：下载画廊 zip → 上传 OneDrive → 删除本地 zip → 更新状态"""
+def run_upload(gids, method="pages", dltype="res"):
+    """后台任务：下载画廊 zip → 上传 OneDrive → 删除本地 zip → 更新状态
+    method: pages=逐页下载（免费，吃图片额度） | archive=EH归档（消耗GP）
+    """
     try:
         cfg = load_cfg()
         # 转存前自动核对，避免重复下载已转存的画廊
@@ -574,18 +600,31 @@ def run_upload(gids):
 
                 archive = store.archive_path(DATA_ROOT, gid)
                 if not archive.exists():
-                    def dl_progress(done, allpages):
-                        pct = int(done * 100 / allpages) if allpages else 0
-                        task_set(message=f"{gid} 下载原图 {done}/{allpages}", stage="下载原图",
-                                 percent=int(idx * 100 / total + pct / total) if total else pct)
-                    dl_delay = float(cfg.get("download_delay", 0.15))
-                    workers = int(cfg.get("download_workers", 2))
-                    ok, pages = eh_client.download_gallery(
-                        site, gid, meta.get("token", ""), cookie_str,
-                        archive, quality=quality, progress=dl_progress, delay=dl_delay,
-                        cancel=is_cancelled, workers=workers,
-                    )
-                    task_set(message=f"{gid} 已打包 {ok}/{pages} 张，上传中", stage="打包完成")
+                    if method == "archive":
+                        # EH 归档下载（消耗 GP/Credits，不消耗图片额度）
+                        task_set(message=f"{gid} 请求 EH 归档（消耗 GP）…", stage="请求归档")
+                        dl_url, _ = eh_client.archive_request(site, gid, meta.get("token", ""), cookie_str, dltype)
+                        def arc_progress(done, total_bytes):
+                            pct = int(done * 100 / total_bytes) if total_bytes else 0
+                            task_set(message=f"{gid} 下载归档 {pct}%", stage="下载归档",
+                                     percent=int(idx * 100 / total + pct / total) if total else pct)
+                        eh_client.download_archive_file(dl_url, archive, cookie_str,
+                                                         site["host"], progress=arc_progress)
+                        task_set(message=f"{gid} 归档已下载，上传中", stage="打包完成")
+                    else:
+                        # 逐页下载（免费，吃图片额度）
+                        def dl_progress(done, allpages):
+                            pct = int(done * 100 / allpages) if allpages else 0
+                            task_set(message=f"{gid} 下载原图 {done}/{allpages}", stage="下载原图",
+                                     percent=int(idx * 100 / total + pct / total) if total else pct)
+                        dl_delay = float(cfg.get("download_delay", 0.15))
+                        workers = int(cfg.get("download_workers", 2))
+                        ok, pages = eh_client.download_gallery(
+                            site, gid, meta.get("token", ""), cookie_str,
+                            archive, quality=quality, progress=dl_progress, delay=dl_delay,
+                            cancel=is_cancelled, workers=workers,
+                        )
+                        task_set(message=f"{gid} 已打包 {ok}/{pages} 张，上传中", stage="打包完成")
 
                 filename = f"{gid}_{meta.get('title', 'gallery')[:60]}.zip".replace("/", "_").replace("\\\\", "_")
                 def up_progress(done, allbytes):
@@ -631,7 +670,7 @@ def needs_fresh_sync(cfg):
     return False, ""
 
 
-def run_upload_with_sync(gids):
+def run_upload_with_sync(gids, method='pages', dltype='res'):
     """转存前先检查并自动抓取收藏夹，然后转存（共用同一任务状态）"""
     cfg = load_cfg()
     need, reason = needs_fresh_sync(cfg)
@@ -654,52 +693,7 @@ def run_upload_with_sync(gids):
         sync_history.add("sync", count=len(store.list_all(DATA_ROOT)),
                          detail="转存前检查：收藏夹数据新鲜，跳过抓取",
                          extra={"trigger": "skip", "trigger_label": "跳过"})
-    run_upload(gids)
-
-
-def run_archive_upload(gid, dltype):
-    """归档下载转存：EH 归档 zip → OneDrive（会消耗 GP/Credits）"""
-    try:
-        cfg = load_cfg()
-        meta = store.load_meta(DATA_ROOT, gid) or {}
-        site_key = meta.get("source_site", "e")
-        sc = (cfg.get("sites") or {}).get(site_key) or {}
-        site = dict(eh_client.SITE_PRESETS.get(site_key, eh_client.SITE_PRESETS["e"]))
-        site["key"] = site_key
-        site["cookies"] = sc.get("cookies") or {}
-        cookie_str = eh_client.cookie_header(sc.get("cookies") or {})
-
-        task_set(message=f"{gid} 请求归档（会扣 GP）…", stage="请求归档", percent=5)
-        dl_url, msg = eh_client.archive_request(site, gid, meta.get("token", ""), cookie_str, dltype)
-        task_set(message=f"{gid} 下载归档 zip…", stage="下载归档", percent=25)
-
-        archive = store.archive_path(DATA_ROOT, gid)
-        def dl_progress(done, total):
-            pct = int(done * 100 / total) if total else 0
-            task_set(message=f"{gid} 下载归档 {pct}%", stage="下载归档",
-                     percent=25 + int(pct * 0.5))
-        eh_client.download_archive_file(dl_url, archive, cookie_str,
-                                         site["host"], progress=dl_progress)
-
-        remote_folder = (cfg.get("onedrive") or {}).get("folder", "EH Archive")
-        filename = f"{gid}_{meta.get('title', 'gallery')[:60]}.zip".replace("/", "_").replace("\\\\", "_")
-        def up_progress(done, total):
-            pct = int(done * 100 / total) if total else 0
-            task_set(message=f"{gid} 上传归档 {pct}%", stage="上传 OneDrive",
-                     percent=75 + int(pct * 0.25))
-        onedrive.upload_file(str(archive), remote_folder, filename, progress=up_progress)
-        archive.unlink(missing_ok=True)
-        store.set_od_state(DATA_ROOT, gid, "done", remote_path=f"{remote_folder}/{filename}")
-        sync_history.add("upload", count=1, gids=[gid],
-                         detail=f"归档下载转存 {gid}（{dltype}，消耗 GP）")
-        task_set(running=False, message=f"归档转存完成：{gid}", count=1, total=1,
-                 stage="完成", percent=100, started_at=None)
-    except Exception as exc:
-        try:
-            store.archive_path(DATA_ROOT, gid).unlink(missing_ok=True)
-        except Exception:
-            pass
-        task_set(running=False, error=str(exc), message=f"归档转存失败: {exc}")
+    run_upload(gids, method=method, dltype=dltype)
 
 
 def _gids_label(gids, action="转存"):
@@ -716,8 +710,9 @@ def _gids_label(gids, action="转存"):
     return f"{action} {len(gids)} 个（" + "、".join(sample) + suffix + "）"
 
 
-def start_upload(gids):
-    return start_task("upload", lambda: run_upload_with_sync(gids), _gids_label(gids, "转存"))
+def start_upload(gids, method='pages', dltype='res'):
+    label = _gids_label(gids, '转存' if method == 'pages' else '归档转存')
+    return start_task('upload', lambda: run_upload_with_sync(gids, method, dltype), label)
 
 
 def run_download_local(gid):
@@ -1474,18 +1469,6 @@ class Handler(BaseHTTPRequestHandler):
             save_cfg(cfg)
             return self._send(200, {"ok": True, "site": site})
 
-        if path == "/api/archive/download":
-            """归档下载转存（会消耗 GP/Credits，前端必须二次确认）"""
-            gid = str(body.get("gid", "")).strip()
-            dltype = body.get("dltype", "res")
-            if not gid.isdigit() or dltype not in ("org", "res"):
-                return self._send(400, {"error": "参数无效"})
-            if not store.load_meta(DATA_ROOT, gid):
-                return self._send(404, {"error": "画廊不存在"})
-            ok, snap = start_task("archive", lambda: run_archive_upload(gid, dltype),
-                                  f"归档转存 {gid}（{'原图' if dltype == 'org' else '1280x'}·消耗GP）")
-            return self._send(200, {"ok": True, "task": snap})
-
         if path == "/api/batch/download":
             gids = [str(g).strip() for g in (body.get("gids") or []) if str(g).isdigit()]
             if not gids:
@@ -1680,7 +1663,13 @@ class Handler(BaseHTTPRequestHandler):
                     gids.append(item["gid"])
             if not gids:
                 return self._send(200, {"ok": True, "message": "没有需要转存的画廊", "count": 0})
-            ok, snap = start_upload(gids)
+            method = body.get("method", "pages")
+            dltype = body.get("dltype", "res")
+            if method not in ("pages", "archive"):
+                method = "pages"
+            if dltype not in ("org", "res"):
+                dltype = "res"
+            ok, snap = start_upload(gids, method, dltype)
             if not ok:
                 return self._send(409, {"error": "已有任务在运行", "task": snap})
             return self._send(200, {"ok": True, "count": len(gids), "task": snap})
@@ -1694,7 +1683,11 @@ class Handler(BaseHTTPRequestHandler):
             status_result = onedrive.status()
             if not status_result.get("connected"):
                 return self._send(400, {"error": "请先授权 OneDrive"})
-            ok, snap = start_upload([gid])
+            method = body.get("method", "pages")
+            dltype = body.get("dltype", "res")
+            if method not in ("pages", "archive"):
+                method = "pages"
+            ok, snap = start_upload([gid], method, dltype)
             if not ok:
                 return self._send(409, {"error": "已有任务在运行", "task": snap})
             return self._send(200, {"ok": True, "task": snap})
