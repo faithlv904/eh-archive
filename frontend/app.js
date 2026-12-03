@@ -267,16 +267,7 @@ on('#batch-all', 'click', () => {
   cards.forEach(c => c.classList.toggle('selected', batchSelected.has(c.dataset.gid)));
   updateBatchBar();
 });
-on('#batch-upload', 'click', async () => {
-  const res = await api('/api/onedrive/upload-all', {
-    method: 'POST', headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({ gids: [...batchSelected] }),
-  }).catch(e => { toast(e.message); return null; });
-  if (!res) return;
-  if (res.task) updateTaskBar(res.task);
-  $('#taskbar').classList.remove('hidden'); pollTask();
-  toast(`已提交 ${res.count} 个转存`);
-});
+on('#batch-upload', 'click', () => openArchiveModal([...batchSelected]));
 on('#batch-download', 'click', async () => {
   try {
     const res = await api('/api/batch/download', {
@@ -1015,31 +1006,30 @@ function viewerGo(delta) {
   loadViewerPage();
 }
 let archiveSelected = { gid: null, method: 'pages', dltype: 'res' };
-async function openArchiveModal(gid) {
-  if (!gid) return;
-  archiveSelected = { gid, method: 'pages', dltype: 'res' };
-  $('#archive-info').textContent = '查询归档价格中…';
+async function openArchiveModal(gids) {
+  const list = Array.isArray(gids) ? gids : [gids];
+  if (!list.length || !list[0]) return;
+  archiveSelected = { gids: list, method: 'pages', dltype: 'res' };
+  const isBatch = list.length > 1;
+  $('#archive-modal-title').textContent = isBatch ? `选择转存方式（${list.length} 个画廊）` : '选择转存方式';
+  $('#archive-info').textContent = isBatch ? '批量归档价格按各画廊计算，这里以第一个为例…' : '查询归档价格中…';
   $('#archive-modal').classList.remove('hidden');
   try {
-    const info = await api(`/api/archive/info/${gid}`);
-    const fmt = (o, label, val) => o
-      ? `<label style="display:flex;gap:10px;align-items:center;padding:8px 0;cursor:pointer">
-           <input type="radio" name="arc-method" value="${val}" ${val === 'pages' ? 'checked' : ''}>
-           <span>${label}</span></label>`
-      : '';
+    const info = await api(`/api/archive/info/${list[0]}`);
     let html = `<label style="display:flex;gap:10px;align-items:center;padding:8px 0;cursor:pointer">
       <input type="radio" name="arc-method" value="pages" checked>
       <span>逐页下载（免费，吃图片额度）</span></label>`;
     if (info.available) {
+      const r = info.resampled, o = info.original;
       html += `<label style="display:flex;gap:10px;align-items:center;padding:8px 0;cursor:pointer">
         <input type="radio" name="arc-method" value="archive">
-        <span>归档下载 1280x：${info.resampled ? info.resampled.size_mib + ' MiB · ' + info.resampled.gp.toLocaleString() + ' GP' : '价格未知'}</span></label>`;
-      if (info.original) {
+        <span>归档下载 1280x：${r ? r.size_mib + ' MiB · ' + r.gp.toLocaleString() + ' GP' + (isBatch ? '/本' : '') : '价格未知'}</span></label>`;
+      if (o) {
         html += `<label style="display:flex;gap:10px;align-items:center;padding:8px 0;cursor:pointer">
           <input type="radio" name="arc-method" value="archive-org">
-          <span>归档下载 原图：${info.original.size_mib} MiB · ${info.original.gp.toLocaleString()} GP</span></label>`;
+          <span>归档下载 原图：${o.size_mib} MiB · ${o.gp.toLocaleString()} GP${isBatch ? '/本' : ''}</span></label>`;
       }
-      html += '<p class="hint" style="margin-top:8px;color:var(--warning)">归档会扣 GP/Credits，确认后才真正扣费。</p>';
+      html += '<p class="hint" style="margin-top:8px;color:var(--warning)">归档会扣 GP/Credits（每个画廊分别扣），确认后才真正扣费。</p>';
     } else {
       html += '<p class="hint" style="margin-top:8px">归档价格查询失败，仅能用逐页下载。</p>';
     }
@@ -1056,15 +1046,19 @@ on('#archive-confirm', 'click', async () => {
   const btn = $('#archive-confirm');
   btn.disabled = true;
   try {
-    const res = await api(`/api/onedrive/upload/${archiveSelected.gid}`, {
+    const isBatch = archiveSelected.gids.length > 1;
+    const url = isBatch ? '/api/onedrive/upload-all' : `/api/onedrive/upload/${archiveSelected.gids[0]}`;
+    const payload = { method: archiveSelected.method, dltype: archiveSelected.dltype };
+    if (isBatch) payload.gids = archiveSelected.gids;
+    const res = await api(url, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ method: archiveSelected.method, dltype: archiveSelected.dltype }),
+      body: JSON.stringify(payload),
     });
     $('#archive-modal').classList.add('hidden');
     closeModal();
     if (res.task) updateTaskBar(res.task);
     $('#taskbar').classList.remove('hidden'); pollTask();
-    toast(archiveSelected.method === 'archive' ? '归档转存已提交（会消耗点数）' : '转存已提交');
+    toast(archiveSelected.method === 'archive' ? '归档转存已提交（会消耗点数）' : `已提交 ${res.count || 1} 个转存`);
   } catch (err) { toast(`提交失败：${err.message}`); }
   finally { btn.disabled = false; }
 });
