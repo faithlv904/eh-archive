@@ -548,7 +548,7 @@ function renderTaskDetail(t) {
       return `<div class="task-track">
         <span class="task-track-label">${icon} ${label}</span>
         <span class="task-track-title" title="${title}">${title || x.gid || ''}</span>
-        <span class="task-track-stage">${escapeHtml(x.stage || '')}</span>
+        <span class="task-track-stage">${escapeHtml(x.stage || '')}${x.speed ? ` <b class="task-speed">${escapeHtml(x.speed)}</b>` : ''}</span>
         <span class="task-track-pct">${pct}%</span>
         <div class="task-track-bar"><div style="width:${Math.max(0,Math.min(100,pct))}%"></div></div>
       </div>`;

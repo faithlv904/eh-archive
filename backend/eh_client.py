@@ -389,7 +389,10 @@ def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original",
     # 文件名带 4 位页码，阅读器按文件名排序即可，zip 内物理顺序不影响阅读。
     import threading as _threading
     zip_lock = _threading.Lock()
-    with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED, compresslevel=4) as zf:
+    bytes_done = 0  # 累计已下载字节数，用于计算实时速度
+    # WEBP/JPG 已是压缩格式，DEFLATE 几乎无收益却持续吃 CPU+IO；
+    # 小磁盘机器上压缩 1GB+ 动图合集会把 IO 队列打满。改用 STORED 直接存字节。
+    with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_STORED) as zf:
         with ThreadPoolExecutor(max_workers=workers) as ex:
             pending = set()
             it = iter(pages)
@@ -414,12 +417,13 @@ def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original",
                     done_count += 1
                     if r:
                         page_num, ext, data = r
+                        bytes_done += len(data)
                         with zip_lock:
                             zf.writestr(f"{page_num:04d}{ext}", data)
                         ok += 1
                         del r, data  # 立即释放内存
                     if progress:
-                        progress(done_count, total)
+                        progress(done_count, total, bytes_done)
                     submit_next()
     if ok == 0:
         tmp_zip.unlink(missing_ok=True)

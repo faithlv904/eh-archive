@@ -229,6 +229,29 @@ def task_set(**kwargs):
 PROGRESS_TS = {"at": time.time()}
 
 
+class SpeedMeter:
+    """根据累计字节数计算实时速度（每 1 秒更新一次，避免抖动）"""
+    def __init__(self):
+        self.last_bytes = 0
+        self.last_ts = time.time()
+        self.speed = ""
+
+    def update(self, bytes_done):
+        now = time.time()
+        dt = now - self.last_ts
+        if dt >= 1.0 and bytes_done >= self.last_bytes:
+            bps = (bytes_done - self.last_bytes) / dt
+            if bps >= 1024 * 1024:
+                self.speed = f"{bps / 1024 / 1024:.1f} MB/s"
+            elif bps >= 1024:
+                self.speed = f"{bps / 1024:.0f} KB/s"
+            else:
+                self.speed = f"{bps:.0f} B/s"
+            self.last_bytes = bytes_done
+            self.last_ts = now
+        return self.speed
+
+
 def track_set(track, **kwargs):
     """更新双轨状态中的一条（download / upload / single）"""
     with TASK_LOCK:
@@ -592,17 +615,21 @@ def _pipeline_download(gid, meta, cfg, sites, site_map, method, dltype, total, i
         if method == "archive":
             task_set(message=f"{gid} 请求 EH 归档（消耗 GP）…", stage="请求归档")
             dl_url, _ = eh_client.archive_request(site, gid, meta.get("token", ""), cookie_str, dltype)
+            arc_meter = SpeedMeter()
             def arc_progress(done, total_bytes):
                 pct = int(done * 100 / total_bytes) if total_bytes else 0
-                track_set("download", stage="下载归档", percent=pct)
-                task_set(message=f"{gid} 下载归档 {pct}%", stage="下载归档",
+                speed = arc_meter.update(done)
+                track_set("download", stage="下载归档", percent=pct, speed=speed, bytes=done)
+                task_set(message=f"{gid} 下载归档 {pct}%" + (f" · {speed}" if speed else ""), stage="下载归档",
                          percent=int(idx * 100 / total + pct / total) if total else pct)
             eh_client.download_archive_file(dl_url, archive, cookie_str, site["host"], progress=arc_progress)
         else:
-            def dl_progress(done, allpages):
+            dl_meter = SpeedMeter()
+            def dl_progress(done, allpages, bytes_done=0):
                 pct = int(done * 100 / allpages) if allpages else 0
-                track_set("download", stage="下载原图", percent=pct)
-                task_set(message=f"{gid} 下载原图 {done}/{allpages}", stage="下载原图",
+                speed = dl_meter.update(bytes_done) if bytes_done else ""
+                track_set("download", stage="下载原图", percent=pct, speed=speed, bytes=bytes_done)
+                task_set(message=f"{gid} 下载原图 {done}/{allpages}" + (f" · {speed}" if speed else ""), stage="下载原图",
                          percent=int(idx * 100 / total + pct / total) if total else pct)
             dl_delay = float(cfg.get("download_delay", 0.15))
             workers = int(cfg.get("download_workers", 2))
@@ -709,10 +736,12 @@ def run_upload(gids, method="pages", dltype="res"):
                     track_set("upload", gid=gid, title=up_title, stage="上传中", percent=0,
                               index=done_counter["n"] + 1, total=total)
                     filename = onedrive.safe_filename(f"{gid}_{meta.get('title', 'gallery')[:80]}") + ".zip"
+                    up_meter = SpeedMeter()
                     def up_progress(done, allbytes):
                         pct = int(done * 100 / allbytes) if allbytes else 0
-                        track_set("upload", stage="上传 OneDrive", percent=pct)
-                        task_set(message=f"上传 {gid} {pct}%", stage="上传 OneDrive",
+                        speed = up_meter.update(done)
+                        track_set("upload", stage="上传 OneDrive", percent=pct, speed=speed, bytes=done)
+                        task_set(message=f"上传 {gid} {pct}%" + (f" · {speed}" if speed else ""), stage="上传 OneDrive",
                                  count=done_counter["n"], total=total,
                                  percent=int((done_counter["n"] * 100 + pct) / total) if total else pct)
                     task_set(message=f"上传 {gid}", stage="上传 OneDrive",
