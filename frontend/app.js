@@ -771,10 +771,13 @@ async function showHistory() {
 function closeHistory() { $('#history-modal').classList.add('hidden'); }
 
 let ehQuotaTimer = null;
-async function autoFetchEhQuota() {
+let ehAccountCache = null;  // 横幅与详情共用同一份查询结果，避免时间差导致状态不一致
+async function autoFetchEhQuota(force = false) {
   const text = $('#eh-quota-text');
   try {
-    const d = await api('/api/eh/account?site=e');
+    // 详情打开时可强制刷新；平时用缓存避免频繁请求
+    const d = (force || !ehAccountCache) ? await api('/api/eh/account?site=e') : ehAccountCache;
+    ehAccountCache = d;
     const lim = d.limits || {};
     const bal = d.balance || {};
     if (lim.mode === 'account' && lim.used != null && lim.limit != null) {
@@ -784,9 +787,11 @@ async function autoFetchEhQuota() {
       $('#eh-quota-fill').style.width = `${pct}%`;
       $('#eh-quota-fill').style.background = pct > 85 ? 'var(--danger)' : pct > 60 ? 'var(--warning)' : 'var(--success)';
     } else if (lim.mode === 'ip') {
-      const restricted = (lim.note || '').includes('受限') || (lim.note || '').includes('限制');
+      // 精确判断：「未受限」也包含「受限」二字，必须排除，否则永远误报受限
+      const note = lim.note || '';
+      const restricted = /受限|限制/.test(note) && !/未受限|未限制|不受限/.test(note);
       text.textContent = restricted ? 'IP 制 · ⚠ 当前受限' : 'IP 制 · 未受限';
-      text.style.color = restricted ? 'var(--danger)' : '';
+      text.style.color = restricted ? 'var(--danger)' : 'var(--success)';
       $('#eh-quota-mini').style.display = 'none';
     } else {
       text.textContent = '无法获取额度';
@@ -833,7 +838,9 @@ async function showEhAccount() {
   const body = $('#eh-account-body');
   body.innerHTML = '<div class="muted">查询中（会访问 EH 账号页）…</div>';
   try {
-    const d = await api('/api/eh/account?site=e');
+    // 强制刷新并写入共享缓存，同时更新横幅 → 两处状态永远一致
+    await autoFetchEhQuota(true);
+    const d = ehAccountCache;
     const lim = d.limits || {};
     const bal = d.balance || {};
     let html = '';
@@ -1262,6 +1269,6 @@ api('/api/auth/status').then(s => {
 // EH 额度自动查询：进页面即查，之后每 10 分钟刷新
 autoFetchEhQuota();
 if (ehQuotaTimer) clearInterval(ehQuotaTimer);
-ehQuotaTimer = setInterval(autoFetchEhQuota, 10 * 60 * 1000);
+ehQuotaTimer = setInterval(() => autoFetchEhQuota(true), 10 * 60 * 1000);
 api('/api/task').then((t) => { if (t.running) { $('#task-panel').classList.remove('hidden'); updateTaskBar(t); pollTask(); } }).catch(() => {});
 loadFavcats();
