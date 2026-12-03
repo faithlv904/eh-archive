@@ -512,6 +512,50 @@ function updateTaskBar(t) {
   $('#btn-sync').disabled = false;  // 任务可排队，不再禁用
   $('#task-bar').style.width = `${Math.max(0, Math.min(100, t.percent || 0))}%`;
   renderQueue(t.queue || []);
+  renderTaskDetail(t);
+}
+function formatElapsed(sec) {
+  if (!sec || sec < 0) return '';
+  const m = Math.floor(sec / 60), s = Math.floor(sec % 60);
+  return m ? `${m}分${s}秒` : `${s}秒`;
+}
+function renderTaskDetail(t) {
+  const box = $('#task-detail');
+  if (!box) return;
+  // 方式
+  $('#task-method').textContent = t.method || (t.type === 'sync' ? '抓取收藏夹' : t.type || '');
+  // 耗时
+  const elapsed = t.started_at ? formatElapsed(Date.now()/1000 - t.started_at) : '';
+  $('#task-elapsed').textContent = `${t.queue_pos ? `第 ${t.queue_pos} 位 · ` : ''}${elapsed ? `已运行 ${elapsed}` : ''}`;
+  // 轨道
+  const tracks = t.tracks || {};
+  let html = '';
+  if (tracks.download || tracks.upload) {
+    const row = (key, label, icon) => {
+      const x = tracks[key];
+      if (!x) return '';
+      const pct = x.percent || 0;
+      const title = escapeHtml(x.title || '');
+      return `<div class="task-track">
+        <span class="task-track-label">${icon} ${label}</span>
+        <span class="task-track-title" title="${title}">${title || x.gid || ''}</span>
+        <span class="task-track-stage">${escapeHtml(x.stage || '')}</span>
+        <span class="task-track-pct">${pct}%</span>
+        <div class="task-track-bar"><div style="width:${Math.max(0,Math.min(100,pct))}%"></div></div>
+      </div>`;
+    };
+    html = row('download', '下载', '↓') + row('upload', '上传', '↑');
+  } else {
+    // 单轨任务（同步/核对/下载/删除）：用当前状态
+    html = `<div class="task-track">
+      <span class="task-track-label">◉ 任务</span>
+      <span class="task-track-title">${escapeHtml(t.message || '')}</span>
+      <span class="task-track-stage">${escapeHtml(t.stage || '')}</span>
+      <span class="task-track-pct">${t.percent || 0}%</span>
+      <div class="task-track-bar"><div style="width:${Math.max(0,Math.min(100,t.percent||0))}%"></div></div>
+    </div>`;
+  }
+  $('#task-tracks').innerHTML = html;
 }
 function renderQueue(queue) {
   const bar = $('#queuebar');
@@ -1132,6 +1176,12 @@ on('#viewer-stage', 'click', (e) => {
   if (rel < 0.32) viewerGo(-1);
   else if (rel > 0.68) viewerGo(1);
   // 中间 36% 不翻页（留给放大查看）
+});
+on('#task-toggle', 'click', () => {
+  const detail = $('#task-detail');
+  const hidden = detail.classList.toggle('hidden');
+  $('#task-toggle').textContent = hidden ? '⌄' : '⌃';
+  $('#task-toggle').title = hidden ? '展开详情' : '收起详情';
 });
 on('#queue-clear', 'click', async () => {
   try { const r = await api('/api/task/queue/clear', {method:'POST', body:'{}'}); toast(`已清空 ${r.cleared} 个排队任务`); }

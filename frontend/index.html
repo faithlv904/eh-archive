@@ -56,7 +56,15 @@
   </div>
   <span id="task-count" class="task-count"></span>
   <span id="task-pct" class="task-count" style="font-weight:600;color:var(--accent)"></span>
+  <button id="task-toggle" class="icon-btn" title="展开详情">⌄</button>
   <button id="task-dismiss" class="icon-btn" title="取消当前任务">×</button>
+</div>
+<div id="task-detail" class="task-detail hidden">
+  <div class="task-detail-meta">
+    <span id="task-method" class="task-detail-method"></span>
+    <span id="task-elapsed" class="muted"></span>
+  </div>
+  <div id="task-tracks"></div>
 </div>
 <div id="queuebar" class="queuebar hidden">
   <div class="queue-head">

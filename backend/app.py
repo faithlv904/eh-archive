@@ -69,6 +69,8 @@ TASK = {
     "cancel_requested": False,
     "label": "",
     "queue_pos": 0,
+    "method": "",          # 转存方式：pages_original / pages_standard / archive_res / archive_org
+    "tracks": {},          # 双轨状态：{download:{gid,title,stage,percent}, upload:{...}}
 }
 TASK_LOCK = threading.Lock()
 
@@ -211,6 +213,19 @@ def token_refresh_loop():
 def task_set(**kwargs):
     with TASK_LOCK:
         TASK.update(kwargs)
+
+
+def track_set(track, **kwargs):
+    """更新双轨状态中的一条（download / upload / single）"""
+    with TASK_LOCK:
+        t = TASK.setdefault("tracks", {}).setdefault(track, {})
+        t.update(kwargs)
+
+
+def track_reset():
+    with TASK_LOCK:
+        TASK["tracks"] = {}
+        TASK["method"] = ""
 
 
 def task_snapshot():
@@ -563,12 +578,14 @@ def _pipeline_download(gid, meta, cfg, sites, site_map, method, dltype, total, i
             dl_url, _ = eh_client.archive_request(site, gid, meta.get("token", ""), cookie_str, dltype)
             def arc_progress(done, total_bytes):
                 pct = int(done * 100 / total_bytes) if total_bytes else 0
+                track_set("download", stage="下载归档", percent=pct)
                 task_set(message=f"{gid} 下载归档 {pct}%", stage="下载归档",
                          percent=int(idx * 100 / total + pct / total) if total else pct)
             eh_client.download_archive_file(dl_url, archive, cookie_str, site["host"], progress=arc_progress)
         else:
             def dl_progress(done, allpages):
                 pct = int(done * 100 / allpages) if allpages else 0
+                track_set("download", stage="下载原图", percent=pct)
                 task_set(message=f"{gid} 下载原图 {done}/{allpages}", stage="下载原图",
                          percent=int(idx * 100 / total + pct / total) if total else pct)
             dl_delay = float(cfg.get("download_delay", 0.15))
@@ -589,6 +606,13 @@ def run_upload(gids, method="pages", dltype="res"):
     import queue
     try:
         cfg = load_cfg()
+        track_reset()
+        quality_now = (cfg.get("onedrive") or {}).get("quality", "original")
+        if method == "archive":
+            method_label = "归档原图（消耗GP）" if dltype == "org" else "归档1280x（消耗GP）"
+        else:
+            method_label = "逐页原图（免费）" if quality_now == "original" else "逐页标准画质（免费）"
+        task_set(method=method_label)
         task_set(message="转存前核对 OneDrive…", stage="核对远端")
         _, gids = auto_verify_remote(gids, cfg)
         if not gids:
@@ -623,10 +647,14 @@ def run_upload(gids, method="pages", dltype="res"):
                         continue
                     try:
                         store.set_od_state(DATA_ROOT, gid, "uploading")
+                        dl_title = (meta.get("title") or meta.get("title_jpn") or f"gid {gid}")[:80]
+                        track_set("download", gid=gid, title=dl_title, stage="下载中", percent=0,
+                                  index=idx + 1, total=total)
                         task_set(message=f"下载 {gid}（{idx + 1}/{total}）", count=done_counter["n"],
                                  total=total, stage="下载中")
                         path = _pipeline_download(gid, meta, cfg, sites, site_map,
                                                   method, dltype, total, idx, done_counter)
+                        track_set("download", stage="已下载", percent=100)
                         try:
                             work_q.put((gid, path), timeout=3)
                         except queue.Full:
@@ -654,9 +682,13 @@ def run_upload(gids, method="pages", dltype="res"):
                     break
                 try:
                     meta = store.load_meta(DATA_ROOT, gid) or {}
+                    up_title = (meta.get("title") or meta.get("title_jpn") or f"gid {gid}")[:80]
+                    track_set("upload", gid=gid, title=up_title, stage="上传中", percent=0,
+                              index=done_counter["n"] + 1, total=total)
                     filename = f"{gid}_{meta.get('title', 'gallery')[:60]}.zip".replace("/", "_").replace("\\", "_")
                     def up_progress(done, allbytes):
                         pct = int(done * 100 / allbytes) if allbytes else 0
+                        track_set("upload", stage="上传 OneDrive", percent=pct)
                         task_set(message=f"上传 {gid} {pct}%", stage="上传 OneDrive",
                                  count=done_counter["n"], total=total,
                                  percent=int((done_counter["n"] * 100 + pct) / total) if total else pct)
@@ -665,6 +697,7 @@ def run_upload(gids, method="pages", dltype="res"):
                     onedrive.upload_file(str(path), remote_folder, filename, progress=up_progress)
                     path.unlink(missing_ok=True)
                     store.set_od_state(DATA_ROOT, gid, "done", remote_path=f"{remote_folder}/{filename}")
+                    track_set("upload", stage="已完成", percent=100)
                     done_counter["n"] += 1
                 except Exception as exc:
                     store.set_od_state(DATA_ROOT, gid, "failed", error=f"上传失败: {exc}")
