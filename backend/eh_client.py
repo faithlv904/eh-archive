@@ -448,7 +448,7 @@ def _download_one_page(site, gid, p, cookie_str, quality, retries=2, heartbeat=N
     return None
 
 
-def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original", progress=None, delay=0.15, cancel=None, workers=2, heartbeat=None, io_guard=None, use_fadvise=False, list_progress=None, pages_cache_dir=None):
+def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original", progress=None, delay=0.15, cancel=None, workers=2, heartbeat=None, io_guard=None, use_fadvise=False, list_progress=None, pages_cache_dir=None, concurrency=3, throttle=0.3):
     """下载整个画廊并打包为 zip（并发加速），返回 (成功图片数, 总页数)
 
     workers: 并发下载线程数（默认 2；调高更快但更易触发风控）
@@ -461,7 +461,8 @@ def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original",
 
     pages = get_all_pages(site, gid, token, cookie_str,
                           progress=list_progress, heartbeat=heartbeat,
-                          cache_dir=pages_cache_dir)
+                          cache_dir=pages_cache_dir,
+                          concurrency=concurrency, throttle=throttle)
     if not pages:
         raise RuntimeError("未解析到任何图片页（画廊可能已删除或需要登录）")
 
