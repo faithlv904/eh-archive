@@ -290,15 +290,24 @@ class GalleryGone(Exception):
     """画廊已从 EH 删除（HTTP 404）——永久失败，无需重试"""
 
 
-def get_all_pages(site, gid, token, cookie_str, progress=None):
-    """抓取画廊全部图片页（EH 每页只显示 20 个缩略图，需翻页）"""
+def get_all_pages(site, gid, token, cookie_str, progress=None, heartbeat=None):
+    """抓取画廊全部图片页（EH 每页只显示 20 个缩略图，需翻页）
+    progress: 回调 (已翻页数, 已收集图片数)，让前端显示"抓列表 x 页"
+    heartbeat: 心跳回调，翻页期间定期打卡，避免看门狗误判卡死
+    """
     import re
     all_pages, seen = [], set()
     p = 0
     while True:
         url = f"{site['host']}/g/{gid}/{token}/" + (f"?p={p}" if p else "")
+        if heartbeat:
+            heartbeat()  # 每页开始前打卡
+        if progress:
+            progress(p + 1, len(all_pages))  # 上报"正在抓第 p+1 页"
         html = ""
         for attempt in range(3):
+            if heartbeat:
+                heartbeat()  # 每次重试前打卡
             try:
                 _, html = probe.http_get(url, cookie_str, site["host"])
                 break
@@ -320,8 +329,6 @@ def get_all_pages(site, gid, token, cookie_str, progress=None):
             if key not in seen:
                 seen.add(key)
                 all_pages.append(pg)
-        if progress:
-            progress(len(all_pages), p + 1)
         # 判断是否还有下一页：<a href="...?p=p+1"
         if not re.search(r'[?&]p=%d\b' % (p + 1), html):
             break
@@ -362,7 +369,7 @@ def _download_one_page(site, gid, p, cookie_str, quality, retries=2, heartbeat=N
     return None
 
 
-def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original", progress=None, delay=0.15, cancel=None, workers=2, heartbeat=None, io_guard=None, use_fadvise=False):
+def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original", progress=None, delay=0.15, cancel=None, workers=2, heartbeat=None, io_guard=None, use_fadvise=False, list_progress=None):
     """下载整个画廊并打包为 zip（并发加速），返回 (成功图片数, 总页数)
 
     workers: 并发下载线程数（默认 2；调高更快但更易触发风控）
@@ -373,7 +380,8 @@ def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original",
     import zipfile
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
-    pages = get_all_pages(site, gid, token, cookie_str)
+    pages = get_all_pages(site, gid, token, cookie_str,
+                          progress=list_progress, heartbeat=heartbeat)
     if not pages:
         raise RuntimeError("未解析到任何图片页（画廊可能已删除或需要登录）")
 
