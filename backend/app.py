@@ -546,13 +546,49 @@ def auto_verify_remote(gids, cfg):
     return len(already), todo
 
 
+def _pipeline_download(gid, meta, cfg, sites, site_map, method, dltype, total, idx, progress_state):
+    """流水线下载阶段：下载单本画廊 zip 到 pipeline 目录，返回 zip 路径"""
+    archive = store.archive_path(DATA_ROOT, gid)
+    site_key = meta.get("source_site", "e")
+    site = site_map.get(site_key) or (sites[0] if sites else None)
+    if not site:
+        raise RuntimeError("没有可用的 EH 站点配置")
+    cookie_str = eh_client.cookie_header(site["cookies"])
+    quality = (cfg.get("onedrive") or {}).get("quality", "original")
+    if quality not in ("original", "standard"):
+        quality = "original"
+    if not archive.exists():
+        if method == "archive":
+            task_set(message=f"{gid} 请求 EH 归档（消耗 GP）…", stage="请求归档")
+            dl_url, _ = eh_client.archive_request(site, gid, meta.get("token", ""), cookie_str, dltype)
+            def arc_progress(done, total_bytes):
+                pct = int(done * 100 / total_bytes) if total_bytes else 0
+                task_set(message=f"{gid} 下载归档 {pct}%", stage="下载归档",
+                         percent=int(idx * 100 / total + pct / total) if total else pct)
+            eh_client.download_archive_file(dl_url, archive, cookie_str, site["host"], progress=arc_progress)
+        else:
+            def dl_progress(done, allpages):
+                pct = int(done * 100 / allpages) if allpages else 0
+                task_set(message=f"{gid} 下载原图 {done}/{allpages}", stage="下载原图",
+                         percent=int(idx * 100 / total + pct / total) if total else pct)
+            dl_delay = float(cfg.get("download_delay", 0.15))
+            workers = int(cfg.get("download_workers", 2))
+            eh_client.download_gallery(site, gid, meta.get("token", ""), cookie_str,
+                                       archive, quality=quality, progress=dl_progress,
+                                       delay=dl_delay, cancel=is_cancelled, workers=workers)
+    return archive
+
+
 def run_upload(gids, method="pages", dltype="res"):
-    """后台任务：下载画廊 zip → 上传 OneDrive → 删除本地 zip → 更新状态
-    method: pages=逐页下载（免费，吃图片额度） | archive=EH归档（消耗GP）
+    """转存主流程：下载与上传流水线并行，重叠利用 EH 与 OneDrive 两条链路。
+
+    method: pages=逐页下载（免费） | archive=EH归档（消耗GP）
+    流水线：下载线程顺序下载 → queue(缓冲1本) → 上传线程上传，
+    总耗时 ≈ max(总下载, 总上传)，而非两者之和。
     """
+    import queue
     try:
         cfg = load_cfg()
-        # 转存前自动核对，避免重复下载已转存的画廊
         task_set(message="转存前核对 OneDrive…", stage="核对远端")
         _, gids = auto_verify_remote(gids, cfg)
         if not gids:
@@ -562,95 +598,103 @@ def run_upload(gids, method="pages", dltype="res"):
         od_cfg = cfg.get("onedrive") or {}
         remote_folder = od_cfg.get("folder", "EH Archive")
         quality = od_cfg.get("quality", "original")
-        if quality not in ("original", "standard"):
-            quality = "original"
         min_free_gb = float(cfg.get("min_free_gb", 5))
         sites = probe_load_sites(cfg)
         site_map = {s["key"]: s for s in sites}
-
         total = len(gids)
-        for idx, gid in enumerate(gids):
-            if is_cancelled():
-                task_set(running=False, message=f"已取消（完成 {idx}/{total}）", count=idx,
-                         stage="已取消", started_at=None)
-                return
-            # 磁盘空间保护：低于阈值时停止，防止硬盘写满
-            du = store.disk_usage(DATA_ROOT)
-            if du.get("free_gb") is not None and du["free_gb"] < min_free_gb:
-                store.set_od_state(DATA_ROOT, gid, "failed",
-                                   error=f"磁盘剩余 {du['free_gb']}GB 低于阈值 {min_free_gb}GB，已暂停")
-                task_set(running=False, error="磁盘空间不足", count=idx,
-                         message=f"磁盘剩余 {du['free_gb']}GB < {min_free_gb}GB，任务已停止（后续画廊未处理）",
-                         started_at=None)
-                return
-            meta = store.load_meta(DATA_ROOT, gid) or {}
-            od = meta.get("onedrive") or {}
-            if od.get("state") == "done":
-                continue
+        pipeline_dir = DATA_ROOT / "_pipeline"
+        pipeline_dir.mkdir(parents=True, exist_ok=True)
+        work_q = queue.Queue(maxsize=1)   # 缓冲 1 本：下载领先上传最多 1 本
+        dl_done = threading.Event()
+        done_counter = {"n": 0}
+        failed = []
+
+        def downloader():
             try:
-                task_set(message=f"转存 {gid}（{idx + 1}/{total}）", count=idx + 1,
-                         total=total, stage="准备", percent=int(idx * 100 / total) if total else 0)
-                store.set_od_state(DATA_ROOT, gid, "uploading")
+                for idx, gid in enumerate(gids):
+                    if is_cancelled():
+                        break
+                    du = store.disk_usage(DATA_ROOT)
+                    if du.get("free_gb") is not None and du["free_gb"] < min_free_gb:
+                        raise RuntimeError(f"磁盘剩余 {du['free_gb']}GB < {min_free_gb}GB")
+                    meta = store.load_meta(DATA_ROOT, gid) or {}
+                    if (meta.get("onedrive") or {}).get("state") == "done":
+                        done_counter["n"] += 1
+                        continue
+                    try:
+                        store.set_od_state(DATA_ROOT, gid, "uploading")
+                        task_set(message=f"下载 {gid}（{idx + 1}/{total}）", count=done_counter["n"],
+                                 total=total, stage="下载中")
+                        path = _pipeline_download(gid, meta, cfg, sites, site_map,
+                                                  method, dltype, total, idx, done_counter)
+                        try:
+                            work_q.put((gid, path), timeout=3)
+                        except queue.Full:
+                            if is_cancelled():
+                                break
+                            work_q.put((gid, path))  # 上传线程还在，正常等待
+                    except InterruptedError:
+                        break
+                    except Exception as exc:
+                        store.set_od_state(DATA_ROOT, gid, "failed", error=f"下载失败: {exc}")
+                        failed.append(f"{gid}: {exc}")
+            finally:
+                dl_done.set()
 
-                site_key = meta.get("source_site", "e")
-                site = site_map.get(site_key) or (sites[0] if sites else None)
-                if not site:
-                    raise RuntimeError("没有可用的 EH 站点配置")
-                cookie_str = eh_client.cookie_header(site["cookies"])
+        def uploader():
+            while True:
+                try:
+                    item = work_q.get(timeout=0.3)
+                except queue.Empty:
+                    if dl_done.is_set():
+                        break
+                    continue
+                gid, path = item
+                if is_cancelled():
+                    break
+                try:
+                    meta = store.load_meta(DATA_ROOT, gid) or {}
+                    filename = f"{gid}_{meta.get('title', 'gallery')[:60]}.zip".replace("/", "_").replace("\\", "_")
+                    def up_progress(done, allbytes):
+                        pct = int(done * 100 / allbytes) if allbytes else 0
+                        task_set(message=f"上传 {gid} {pct}%", stage="上传 OneDrive",
+                                 count=done_counter["n"], total=total,
+                                 percent=int((done_counter["n"] * 100 + pct) / total) if total else pct)
+                    task_set(message=f"上传 {gid}", stage="上传 OneDrive",
+                             count=done_counter["n"], total=total)
+                    onedrive.upload_file(str(path), remote_folder, filename, progress=up_progress)
+                    path.unlink(missing_ok=True)
+                    store.set_od_state(DATA_ROOT, gid, "done", remote_path=f"{remote_folder}/{filename}")
+                    done_counter["n"] += 1
+                except Exception as exc:
+                    store.set_od_state(DATA_ROOT, gid, "failed", error=f"上传失败: {exc}")
+                    failed.append(f"{gid}: {exc}")
+                    path.unlink(missing_ok=True)
 
-                archive = store.archive_path(DATA_ROOT, gid)
-                if not archive.exists():
-                    if method == "archive":
-                        # EH 归档下载（消耗 GP/Credits，不消耗图片额度）
-                        task_set(message=f"{gid} 请求 EH 归档（消耗 GP）…", stage="请求归档")
-                        dl_url, _ = eh_client.archive_request(site, gid, meta.get("token", ""), cookie_str, dltype)
-                        def arc_progress(done, total_bytes):
-                            pct = int(done * 100 / total_bytes) if total_bytes else 0
-                            task_set(message=f"{gid} 下载归档 {pct}%", stage="下载归档",
-                                     percent=int(idx * 100 / total + pct / total) if total else pct)
-                        eh_client.download_archive_file(dl_url, archive, cookie_str,
-                                                         site["host"], progress=arc_progress)
-                        task_set(message=f"{gid} 归档已下载，上传中", stage="打包完成")
-                    else:
-                        # 逐页下载（免费，吃图片额度）
-                        def dl_progress(done, allpages):
-                            pct = int(done * 100 / allpages) if allpages else 0
-                            task_set(message=f"{gid} 下载原图 {done}/{allpages}", stage="下载原图",
-                                     percent=int(idx * 100 / total + pct / total) if total else pct)
-                        dl_delay = float(cfg.get("download_delay", 0.15))
-                        workers = int(cfg.get("download_workers", 2))
-                        ok, pages = eh_client.download_gallery(
-                            site, gid, meta.get("token", ""), cookie_str,
-                            archive, quality=quality, progress=dl_progress, delay=dl_delay,
-                            cancel=is_cancelled, workers=workers,
-                        )
-                        task_set(message=f"{gid} 已打包 {ok}/{pages} 张，上传中", stage="打包完成")
-
-                filename = f"{gid}_{meta.get('title', 'gallery')[:60]}.zip".replace("/", "_").replace("\\\\", "_")
-                def up_progress(done, allbytes):
-                    pct = int(done * 100 / allbytes) if allbytes else 0
-                    task_set(message=f"{gid} 上传 {pct}%", stage="上传 OneDrive",
-                             percent=int(idx * 100 / total + pct / total) if total else pct)
-                onedrive.upload_file(str(archive), remote_folder, filename, progress=up_progress)
-
-                # 上传成功后删除本地 zip（封面与元数据保留）
-                archive.unlink(missing_ok=True)
-                store.set_od_state(DATA_ROOT, gid, "done", remote_path=f"{remote_folder}/{filename}")
-            except InterruptedError:
-                # 用户取消：清理未完成的临时 zip，退出整个任务
-                archive.unlink(missing_ok=True)
-                task_set(running=False, message=f"已取消（完成 {idx}/{total}）",
-                         count=idx, stage="已取消", started_at=None)
-                return
-            except Exception as exc:
-                store.set_od_state(DATA_ROOT, gid, "failed", error=str(exc))
-                task_set(message=f"{gid} 转存失败: {exc}")
-
-        sync_history.add("upload", count=total, gids=gids,
-                         detail=f"转存到 OneDrive 完成：{total} 个画廊",
-                         extra={"quality": quality, "folder": remote_folder})
-        task_set(running=False, message=f"转存完成：{total} 个画廊", count=total,
-                 total=total, stage="完成", percent=100, started_at=None)
+        import threading as _threading
+        t_dl = _threading.Thread(target=downloader, daemon=True)
+        t_up = _threading.Thread(target=uploader, daemon=True)
+        t_dl.start(); t_up.start()
+        while t_dl.is_alive() or t_up.is_alive():
+            t_dl.join(timeout=0.5); t_up.join(timeout=0.5)
+        # 清理流水线残留 zip（取消或异常时）
+        for leftover in pipeline_dir.glob("*.zip"):
+            if is_cancelled():
+                leftover.unlink(missing_ok=True)
+        ok = done_counter["n"]
+        if is_cancelled():
+            task_set(running=False, message=f"已取消（完成 {ok}/{total}）", count=ok,
+                     stage="已取消", started_at=None)
+            return
+        sync_history.add("upload", count=ok, gids=gids,
+                         detail=f"转存到 OneDrive 完成：{ok}/{total} 个画廊（流水线）",
+                         extra={"quality": quality, "folder": remote_folder,
+                                "failed": failed[:10]})
+        msg = f"转存完成：{ok}/{total} 个画廊"
+        if failed:
+            msg += f"，{len(failed)} 个失败"
+        task_set(running=False, message=msg, count=ok, total=total,
+                 stage="完成", percent=100, started_at=None)
     except Exception as exc:
         task_set(running=False, error=str(exc), message=f"转存失败: {exc}")
 
