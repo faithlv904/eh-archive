@@ -826,7 +826,21 @@ async function autoFetchEhQuota(force = false) {
       text.style.color = restricted ? 'var(--danger)' : 'var(--success)';
       $('#eh-quota-mini').style.display = 'none';
     } else {
-      // 显示具体失败原因：区分封IP/Cookie失效/网络问题
+      // 显示具体失败原因：优先用 access_state 明确分类
+      const st = d.access_state;
+      if (st === 'ip_limited' || st === 'ip_banned') {
+        text.textContent = st === 'ip_limited' ? '⚠ EH IP 限流' : '⛔ EH 拒绝访问';
+        text.style.color = 'var(--danger)';
+        text.title = d.access_detail || '点击查看详情';
+      } else if (st === 'cookie_invalid') {
+        text.textContent = '🔑 EH Cookie 失效';
+        text.style.color = 'var(--warning)';
+        text.title = '到设置页重新填写 Cookie';
+      } else if (st === 'network_error') {
+        text.textContent = '⚡ EH 连接失败';
+        text.style.color = 'var(--warning)';
+        text.title = d.access_detail || '';
+      } else {
       const errs = d.errors || [];
       const homeErr = errs.find(e => e.startsWith('home.php')) || errs[0];
       if (homeErr) {
@@ -848,6 +862,7 @@ async function autoFetchEhQuota(force = false) {
       } else {
         text.textContent = '无法获取额度';
         text.title = 'EH 首页未返回可识别的额度信息，可能 Cookie 失效或页面改版';
+      }
       }
     }
     if (bal.gp != null) text.title = `GP ${bal.gp.toLocaleString()} · Credits ${(bal.credits||0).toLocaleString()} · Hath ${(bal.hath||0).toLocaleString()}`;
@@ -908,8 +923,19 @@ async function showEhAccount() {
         <div class="muted" style="margin-top:6px">剩余 ${left.toLocaleString()} 点（已用 ${pct}%）${lim.reset_cost_gp ? ` · 重置需 ${lim.reset_cost_gp.toLocaleString()} GP` : ''}</div>
       </div>`;
     } else {
-      html += `<div class="quota-card"><div class="quota-title">图片额度${lim.mode === 'ip' ? '（IP 制）' : ''}</div>
-        <div style="font-size:13px;line-height:1.7">${escapeHtml(lim.note || '无法解析额度信息')}</div>
+      // 额度解析不出时，用 access_state 明确告诉用户是 IP 问题还是 Cookie 问题
+      const stateInfo = {
+        ip_limited: ['⚠ IP 被限流（临时）', 'EH 请求频率超限。暂停 EH 请求 30–60 分钟，或到设置页换代理出口 IP。', 'var(--danger)'],
+        ip_banned: ['⛔ IP/账号被封', 'EH 明确拒绝了访问。换出口 IP；若怀疑账号问题请查 EH 站内通知。', 'var(--danger)'],
+        cookie_invalid: ['🔑 Cookie 失效', 'EH 返回登录页或未登录提示。请到设置页重新填写该站 Cookie。', 'var(--warning)'],
+        network_error: ['⚡ 网络连接失败', '无法连接 EH（超时/拒绝）。检查服务器网络或代理配置。', 'var(--warning)'],
+        unknown: ['? 状态不明确', (d.access_detail || '无法解析额度信息'), 'var(--muted)'],
+      };
+      const st = stateInfo[d.access_state] || stateInfo.unknown;
+      html += `<div class="quota-card">
+        <div class="quota-title" style="color:${st[2]}">${st[0]}</div>
+        <div style="font-size:13px;line-height:1.7;margin-top:6px">${escapeHtml(st[1])}</div>
+        ${lim.note ? `<div class="muted" style="margin-top:6px">${escapeHtml(lim.note)}</div>` : ''}
         ${lim.unlock_cost_gp ? `<div class="muted" style="margin-top:8px">可花 ${lim.unlock_cost_gp.toLocaleString()} GP 解锁 24 小时高分辨率额度</div>` : ''}
       </div>`;
     }

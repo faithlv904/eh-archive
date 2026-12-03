@@ -111,26 +111,25 @@ def check_eh(cfg):
     for key, preset, cookies in sites:
         cookie_str = eh_client.cookie_header(cookies)
         try:
-            final_url, html = eh_client.probe.http_get(
+            final_url, html, status_code, headers = eh_client.probe.http_get_with_status(
                 preset["favorites"] + "?inline_set=dm_e", cookie_str, preset["host"], timeout=20,
             )
-            ok, diag = eh_client.probe.check_login(html, key)
-            if ok:
+            kind, detail = eh_client.probe.classify_access(
+                html, status_code, key, bool(cookies.get("igneous")), headers,
+            )
+            fixes = {
+                "ok": "",
+                "ip_limited": "IP 限流（临时）：暂停 EH 请求 30–60 分钟，或设置→代理换出口 IP",
+                "ip_banned": "IP/账号被封：换出口 IP；若怀疑账号问题，检查 EH 通知",
+                "cookie_invalid": "Cookie 失效：去设置页重新填写该站 Cookie",
+                "unknown": "检查 Cookie 与网络；可点额度详情看具体错误",
+            }
+            status = "ok" if kind == "ok" else ("error" if kind in ("ip_limited", "ip_banned") else "warn")
+            label = detail if kind == "ok" else f"[{kind}] {detail}"
+            if kind == "ok":
                 count = len(eh_client.probe.parse_favorites(html))
-                items.append(_item(f"EH {preset['label']} 连通", "ok", f"登录正常，本页 {count} 个画廊"))
-            else:
-                # 区分 IP 限流 vs Cookie 失效，给对应建议（不再混为一谈）
-                dl = diag.lower()
-                ip_block = any(k in dl for k in ("banned", "quota", "限流", "封禁", "sad panda"))
-                cookie_bad = any(k in dl for k in ("未登录", "登录失效", "cookie", "login"))
-                status = "error" if ip_block else "warn"
-                if ip_block:
-                    fix = "IP 被限流/封禁：暂停 EH 请求等几小时，或换出口 IP（设置→代理）"
-                elif cookie_bad:
-                    fix = "Cookie 失效：去设置页重新填写该站 Cookie"
-                else:
-                    fix = "检查 Cookie 与网络；可点额度详情看具体错误"
-                items.append(_item(f"EH {preset['label']} 连通", status, diag, fix))
+                label = f"登录正常，本页 {count} 个画廊"
+            items.append(_item(f"EH {preset['label']} 连通", status, label, fixes[kind]))
         except Exception as exc:
             items.append(_item(f"EH {preset['label']} 连通", "error", str(exc)[:150],
                                "检查网络/代理/Cookie"))

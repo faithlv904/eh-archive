@@ -385,3 +385,17 @@ OneDrive 上传会话 400 invalidRequest 的根因：文件名含 `| : * ? < > "
 **一键转存过滤超大漫画**：全量转存默认跳过 >500 页的画廊（阈值设置页可调，0=不限制），避免超大文件卡死小服务器。单个手动转存不受限。
 
 **状态筛选 chip**：筛选栏新增一排状态筛选（已转存/未转存/已下架/转存失败），与收藏分类 chip 独立、可叠加。uploading/missing 归入"未转存"。
+
+## EH 访问状态精确分类（IP限流 vs Cookie失效）
+
+之前诊断只靠页面关键字、判据顺序还有 bug（sad panda 一律判 Cookie 问题），导致"原因不明"。
+现在用**HTTP 状态码 + 页面内容**综合判断，明确分 5 类：
+- `ok`：有 #favform
+- `ip_limited`：HTTP 429 / Retry-After / "high request rate" → 临时限流，等 30-60 分钟或换 IP
+- `ip_banned`：HTTP 403 / "temporarily banned"/"quota exceeded"/"access denied" → 封禁
+- `cookie_invalid`：里站 sad panda 无 igneous / 登录页 / 空响应 → 需重填 Cookie
+- `unknown`：其他（维护页/改版）
+
+实现：probe.py 新增 classify_access() + http_get_with_status()（拿状态码和响应头）；
+诊断模块和额度查询都用新分类器；额度弹窗/横幅显示明确分类和对应建议，
+不再笼统显示"无法解析额度信息"。10 个场景验证分类正确。

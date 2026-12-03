@@ -123,17 +123,43 @@ def _fetch_account_info(cfg, site_key="e"):
     eh_client.install_proxy(cfg.get("proxy", ""))
 
     from urllib.error import HTTPError
-    result = {"site": site_key, "checked_at": time.time(), "limits": {}, "balance": {}, "errors": []}
+    result = {"site": site_key, "checked_at": time.time(), "limits": {}, "balance": {},
+              "errors": [], "access_state": None, "access_detail": ""}
 
     try:
-        html = _fetch(host + "/home.php", cookie_str, host)
-        result["limits"] = parse_image_limits(html)
+        # 用带状态码的请求，明确区分 IP 限流/封禁 vs Cookie 失效
+        _, html, status_code, headers = probe.http_get_with_status(
+            host + "/home.php", cookie_str, host, timeout=30)
+        limits = parse_image_limits(html)
+        result["limits"] = limits
+        if limits.get("mode") == "ip" and "restricted" in limits.get("note", "").lower():
+            result["access_state"] = "ip_limited"
+            result["access_detail"] = "IP 制额度受限（高请求频率）"
+        elif limits.get("mode") in ("ip", "account"):
+            result["access_state"] = "ok"
+        else:
+            # 解析不出额度：用状态码+页面内容判断原因
+            kind, detail = probe.classify_access(html, status_code, site_key,
+                                                 bool(cookies.get("igneous")), headers)
+            # home.php 正常页没有 favform，会被判 unknown——这种情况说明 Cookie 有效但额度页改版
+            if kind == "ok":
+                result["access_state"] = "ok"
+            elif kind == "unknown" and status_code == 200 and html.strip():
+                result["access_state"] = "unknown"
+                result["access_detail"] = "Cookie 有效，但额度页结构无法解析（EH 可能改版）"
+            else:
+                result["access_state"] = kind
+                result["access_detail"] = detail
     except HTTPError as exc:
         result["errors"].append(f"home.php HTTP {exc.code}")
-        result["limits"] = parse_image_limits("")  # 默认值
+        result["limits"] = parse_image_limits("")
+        result["access_state"] = "ip_limited" if exc.code == 429 else ("ip_banned" if exc.code == 403 else "unknown")
+        result["access_detail"] = f"home.php HTTP {exc.code}"
     except Exception as exc:
         result["errors"].append(f"home.php: {exc}")
         result["limits"] = parse_image_limits("")
+        result["access_state"] = "network_error"
+        result["access_detail"] = str(exc)[:100]
 
     for kind, key in (("kGP", "gp"), ("Credits", "credits"), ("Hath", "hath")):
         page = "gp" if kind == "kGP" else "hath"

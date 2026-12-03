@@ -139,6 +139,30 @@ def http_get(url, cookie_str, referer, timeout=30):
         return resp.geturl(), resp.read().decode("utf-8", errors="replace")
 
 
+def http_get_with_status(url, cookie_str, referer, timeout=30):
+    """同 http_get，但额外返回 (状态码, 响应头)，用于精确诊断 IP 限流/Cookie 失效。
+    返回 (final_url, html, status_code, headers)；HTTP 4xx 时 html 为错误页内容。"""
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": UA,
+            "Cookie": cookie_str,
+            "Referer": referer,
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return (resp.geturl(), resp.read().decode("utf-8", errors="replace"),
+                    resp.status, dict(resp.headers.items()))
+    except urllib.error.HTTPError as exc:
+        try:
+            body = exc.read().decode("utf-8", errors="replace")
+        except Exception:
+            body = ""
+        return (url, body, exc.code, dict(exc.headers.items()) if exc.headers else {})
+
+
 def http_post_json(url, payload, cookie_str, referer, timeout=30):
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
@@ -184,6 +208,53 @@ def check_login(html, site_key):
     if "login" in low and len(html) < 20000:
         return False, "疑似未登录（页面疑似登录页）"
     return False, "未找到 #favform：可能登录失效、维护页或反爬页"
+
+
+# ---- 访问状态分类：明确区分 IP 限流/封禁 vs Cookie 失效 ----
+# 返回 (类别, 说明)；类别: ok | ip_limited | ip_banned | cookie_invalid | unknown
+def classify_access(html, status_code, site_key="e", has_igneous=False, headers=None):
+    """综合 HTTP 状态码 + 页面内容判断 EH 访问状态。
+
+    判据优先级（状态码最可靠，页面内容辅助）：
+      - HTTP 429 / Retry-After / "high request rate" → IP 限流（临时，等待恢复）
+      - HTTP 403 / 封禁字样 → IP 封禁
+      - sad panda 页：里站无 igneous → Cookie 问题；有 igneous 仍 panda → IP 封禁/账号问题
+      - 登录页（无 favform 但有 login form）→ Cookie 失效
+      - 有 favform → 正常
+    """
+    low = (html or "").lower()
+    hdr = {k.lower(): str(v).lower() for k, v in (headers or {}).items()}
+
+    # 1) 封禁/限流 explicitly 声明（最可靠，优先于登录判断——封禁页可能长得像正常页）
+    if status_code == 429 or "retry-after" in hdr:
+        return "ip_limited", "IP 请求频率超限（HTTP 429），等待一段时间后恢复"
+    if any(k in low for k in ("high request rate", "too many requests", "request rate")):
+        return "ip_limited", "EH 提示请求频率过高，IP 被临时限流"
+    # 明确的封禁字样（不管是不是 sad panda 页）
+    if any(k in low for k in ("temporarily banned", "your ip has been banned",
+                              "access denied", "quota exceeded")):
+        return "ip_banned", "EH 明确返回封禁页（banned/quota），IP 或账号被封"
+
+    # 2) 登录正常（有收藏表单就是能用）
+    if "#favform" in (html or "") or "id='favform'" in (html or "") or 'id="favform"' in (html or ""):
+        return "ok", "登录正常，可访问收藏夹"
+
+    # 3) sad panda 页（EH 特有的拒绝页）
+    if "sad panda" in low or "sadpanda" in low:
+        if site_key == "ex" and not has_igneous:
+            return "cookie_invalid", "里站 sad panda：缺少 igneous Cookie 或账号未开通 ExHentai"
+        return "unknown", "EH 返回 sad panda 页但无明确原因（可能 IP 封禁或账号异常）"
+
+    if status_code == 403:
+        return "ip_banned", "HTTP 403 拒绝访问，可能 IP 被封"
+
+    # 4) Cookie 失效：登录页 / 空响应
+    if not (html or "").strip():
+        return "cookie_invalid", "响应为空，Cookie 很可能失效"
+    if any(k in low for k in ("<form", "login", "sign in")) and len(html) < 20000:
+        return "cookie_invalid", "EH 返回登录页，Cookie 已失效，需重新填写"
+
+    return "unknown", "无法识别的响应（可能维护页/反爬页），建议检查 Cookie 与网络"
 
 
 def parse_favorites(html):
