@@ -362,7 +362,7 @@ def _download_one_page(site, gid, p, cookie_str, quality, retries=2, heartbeat=N
     return None
 
 
-def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original", progress=None, delay=0.15, cancel=None, workers=2, heartbeat=None):
+def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original", progress=None, delay=0.15, cancel=None, workers=2, heartbeat=None, io_guard=None):
     """下载整个画廊并打包为 zip（并发加速），返回 (成功图片数, 总页数)
 
     workers: 并发下载线程数（默认 2；调高更快但更易触发风控）
@@ -432,6 +432,9 @@ def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original",
                     for p in it:
                         if cancel and cancel():
                             raise InterruptedError("用户取消")
+                        # IO 背压：系统 IO 压力大时暂停提交新下载，等缓解再继续
+                        if io_guard:
+                            io_guard.wait_if_needed(cancel=cancel)
                         fut = ex.submit(_download_one_page, site, gid, p, cookie_str, quality, 2, heartbeat)
                         pending.add(fut)
                         if delay > 0:

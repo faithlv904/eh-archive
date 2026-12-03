@@ -238,6 +238,14 @@
       <label>卡死检测阈值（秒）</label>
       <input id="cfg-stall-timeout" type="number" step="30" min="60" max="3600" value="600">
       <p class="hint">进度超过这个时间没有任何推进，自动中断任务并报错，避免大画廊卡死永久挂起。默认 600 秒（10分钟）。判定的是「连续无进度」时长，不是任务总时长——一直在大下载不会被中断。</p>
+      <label style="display:flex;align-items:center;gap:8px"><input id="cfg-io-guard" type="checkbox" checked> IO 压力保护（暂停下载等 IO 缓解）</label>
+      <p class="hint">监测 /proc/pressure/io：压力超过阈值暂停提交新下载，降到低阈值恢复。小磁盘服务器强烈建议开启。读不到 PSI 时自动降级为不暂停。</p>
+      <div style="display:flex;gap:10px;align-items:center">
+        <span class="muted" style="white-space:nowrap">暂停阈值</span>
+        <input id="cfg-io-high" type="number" step="5" min="5" max="100" value="40" style="width:70px"> %
+        <span class="muted" style="white-space:nowrap">恢复阈值</span>
+        <input id="cfg-io-low" type="number" step="5" min="1" max="90" value="15" style="width:70px"> %
+      </div>
       <p class="hint">同时下载几页图片。默认 2，调高更快但更易触发风控；建议 1–4。</p>
       <div class="toggle-row">
         <label class="toggle-label">定时同步</label>

@@ -635,10 +635,22 @@ def _pipeline_download(gid, meta, cfg, sites, site_map, method, dltype, total, i
             workers = int(cfg.get("download_workers", 2))
             def heartbeat():
                 PROGRESS_TS["at"] = time.time()  # 单页开始/重试都打卡，避免慢页被误判卡死
+
+            # IO 背压：PSI 压力大时暂停提交新下载，保护小磁盘机器
+            import io_guard as _io_guard
+            guard = _io_guard.IOGuard(
+                high=float(cfg.get("io_guard_high", 40)),
+                low=float(cfg.get("io_guard_low", 15)),
+                enabled=bool(cfg.get("io_guard_enabled", True)),
+                on_pause=heartbeat,  # 暂停期间也打卡，看门狗不误判卡死
+                on_event=lambda paused, psi: track_set(
+                    "download", stage="等待IO缓解" if paused else "下载原图",
+                    note=(f"IO压力 {psi:.0f}%" if psi is not None else "")),
+            )
             eh_client.download_gallery(site, gid, meta.get("token", ""), cookie_str,
                                        archive, quality=quality, progress=dl_progress,
                                        delay=dl_delay, cancel=is_cancelled, workers=workers,
-                                       heartbeat=heartbeat)
+                                       heartbeat=heartbeat, io_guard=guard)
     return archive
 
 
@@ -1116,6 +1128,9 @@ class Handler(BaseHTTPRequestHandler):
                 "download_delay": cfg.get("download_delay", 0.15),
                 "download_workers": cfg.get("download_workers", 2),
                 "stall_timeout_sec": cfg.get("stall_timeout_sec", 600),
+                "io_guard_enabled": cfg.get("io_guard_enabled", True),
+                "io_guard_high": cfg.get("io_guard_high", 40),
+                "io_guard_low": cfg.get("io_guard_low", 15),
                 "min_free_gb": cfg.get("min_free_gb", 5),
                 "schedule": sched_info,
                 "onedrive": {
@@ -1745,6 +1760,12 @@ class Handler(BaseHTTPRequestHandler):
                 cfg["download_workers"] = max(1, min(16, int(body["download_workers"])))
             if "stall_timeout_sec" in body:
                 cfg["stall_timeout_sec"] = max(60, min(3600, int(body["stall_timeout_sec"])))
+            if "io_guard_enabled" in body:
+                cfg["io_guard_enabled"] = bool(body["io_guard_enabled"])
+            if "io_guard_high" in body:
+                cfg["io_guard_high"] = max(5, min(100, float(body["io_guard_high"])))
+            if "io_guard_low" in body:
+                cfg["io_guard_low"] = max(1, min(90, float(body["io_guard_low"])))
             save_cfg(cfg)
             return self._send(200, {"ok": True, "max_pages": cfg.get("max_pages", 0),
                                     "download_delay": cfg.get("download_delay", 0.15)})
