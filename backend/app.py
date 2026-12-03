@@ -127,6 +127,15 @@ def mask_proxy(value):
         return "(已配置)"
 
 
+def app_version():
+    """当前代码版本（CI 通过 APP_VERSION 传入 commit hash）"""
+    ver = os.environ.get("APP_VERSION", "").strip()
+    if not ver:
+        vf = ROOT / "VERSION"
+        ver = vf.read_text(encoding="utf-8").strip() if vf.exists() else "dev"
+    return ver[:12]
+
+
 def init_runtime():
     """启动时安装代理 + 自动创建数据目录与默认配置（零手动部署）"""
     DATA_ROOT.mkdir(parents=True, exist_ok=True)
@@ -156,6 +165,7 @@ def init_runtime():
     mode = eh_client.install_proxy(proxy)
     print(f"[启动] 网络模式: {mode}")
     print(f"[启动] 数据目录: {DATA_ROOT}")
+    print(f"[启动] 版本: {app_version()}")
     # 账号初始化：优先用环境变量（容器部署零手动），否则打印令牌
     env_user = os.environ.get("EH_USER", "").strip()
     env_pass = os.environ.get("EH_PASSWORD", "").strip()
@@ -981,7 +991,7 @@ class Handler(BaseHTTPRequestHandler):
             line = re.sub(r"(password|setup_token)=[^&\s]+", r"\1=***", line)
         print(f"[HTTP] {self.address_string()} - {line}")
 
-    def _send(self, status, body, content_type="application/json; charset=utf-8"):
+    def _send(self, status, body, content_type="application/json; charset=utf-8", cache_control=None):
         if isinstance(body, (dict, list)):
             body = json.dumps(body, ensure_ascii=False, indent=2).encode("utf-8")
         elif isinstance(body, str):
@@ -989,7 +999,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache_control or "no-store")
+        if cache_control:
+            self.send_header("ETag", f'"{hash(body):x}"')
         self.end_headers()
         try:
             self.wfile.write(body)
@@ -1050,15 +1062,11 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/auth/status":
-            ver = os.environ.get("APP_VERSION", "")
-            if not ver:
-                vf = ROOT / "VERSION"
-                ver = vf.read_text(encoding="utf-8").strip() if vf.exists() else "dev"
             return self._send(200, {
                 "logged_in": auth.valid_session(self._session_token()),
                 "configured": True,
                 "username": auth.get_username(),
-                "version": ver[:12],
+                "version": app_version(),
             })
 
         if path == "/api/config":
@@ -1209,6 +1217,8 @@ class Handler(BaseHTTPRequestHandler):
             if site_key not in ("e", "ex"):
                 site_key = "e"
             try:
+                if query.get("force"):
+                    eh_account.invalidate_cache(site_key)
                 return self._send(200, eh_account.get_account_info(load_cfg(), site_key))
             except Exception as exc:
                 return self._send(500, {"error": str(exc)[:200]})
@@ -1221,7 +1231,9 @@ class Handler(BaseHTTPRequestHandler):
             if not cover.exists():
                 return self._send(404, {"error": "封面不存在"})
             ctype = mimetypes.guess_type(str(cover))[0] or "image/webp"
-            return self._send(200, cover.read_bytes(), ctype)
+            # 封面是静态文件：让浏览器缓存7天，避免滚动/重渲染时反复请求读盘
+            return self._send(200, cover.read_bytes(), ctype,
+                              cache_control="public, max-age=604800")
 
         if path.startswith("/api/view/"):
             """在线观看：代理 EH 图片页，带本地缓存（看过的不重复消耗额度）"""

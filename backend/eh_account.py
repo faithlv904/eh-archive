@@ -91,8 +91,30 @@ def parse_balance(html, kind):
         return None
 
 
+_ACCOUNT_CACHE = {}  # {site_key: (timestamp, result)}，避免反复访问 EH 站点
+_ACCOUNT_TTL = 300   # 5 分钟
+
+
+def invalidate_cache(site_key=None):
+    """强制刷新：换 Cookie 后调用，下次查询重新访问 EH"""
+    if site_key:
+        _ACCOUNT_CACHE.pop(site_key, None)
+    else:
+        _ACCOUNT_CACHE.clear()
+
+
 def get_account_info(cfg, site_key="e"):
-    """返回账号额度与余额信息"""
+    """返回账号额度与余额信息（5分钟缓存，避免高频访问 EH）"""
+    cached = _ACCOUNT_CACHE.get(site_key)
+    if cached and time.time() - cached[0] < _ACCOUNT_TTL:
+        return cached[1]
+    result = _fetch_account_info(cfg, site_key)
+    _ACCOUNT_CACHE[site_key] = (time.time(), result)
+    return result
+
+
+def _fetch_account_info(cfg, site_key="e"):
+    """真正抓取 EH 账号页（内部函数）"""
     raw = cfg.get("sites") or {}
     site_cfg = raw.get(site_key) or {}
     cookies = site_cfg.get("cookies") or cfg.get("cookies") or {}
