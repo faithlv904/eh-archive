@@ -904,16 +904,7 @@ async function odAuth() {
 }
 
 async function odUploadAll() {
-  try {
-    const res = await api('/api/onedrive/upload-all', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({}),
-    });
-    if (res.task) updateTaskBar(res.task);
-    $('#taskbar').classList.remove('hidden');
-    toast(`已提交 ${res.count} 个画廊转存`);
-    pollTask();
-  } catch (err) { toast(`转存失败：${err.message}`); }
+  await openArchiveModal([], true);  // 全量模式：先选方式，再提交
 }
 
 async function odUploadOne() {
@@ -1006,16 +997,28 @@ function viewerGo(delta) {
   loadViewerPage();
 }
 let archiveSelected = { gid: null, method: 'pages', dltype: 'res' };
-async function openArchiveModal(gids) {
+async function openArchiveModal(gids, isAll = false) {
   const list = Array.isArray(gids) ? gids : [gids];
-  if (!list.length || !list[0]) return;
-  archiveSelected = { gids: list, method: 'pages', dltype: 'res' };
-  const isBatch = list.length > 1;
-  $('#archive-modal-title').textContent = isBatch ? `选择转存方式（${list.length} 个画廊）` : '选择转存方式';
-  $('#archive-info').textContent = isBatch ? '批量归档价格按各画廊计算，这里以第一个为例…' : '查询归档价格中…';
-  $('#archive-modal').classList.remove('hidden');
+  if (!isAll && (!list.length || !list[0])) return;
+  // 全量模式：用第一个未转存画廊查价作示例，提交时不带 gids（后端按全部未 done 处理）
+  let sampleGid = list[0];
+  if (isAll) {
+    const pending = state.all.filter(g => (g.onedrive || {}).state !== 'done');
+    archiveSelected = { gids: [], method: 'pages', dltype: 'res', isAll: true };
+    sampleGid = pending[0]?.gid || list[0];
+    $('#archive-modal-title').textContent = `选择转存方式（全部 ${pending.length} 个未转存）`;
+    $('#archive-info').textContent = pending.length ? '查询归档价格中…' : '没有待转存的画廊';
+    $('#archive-modal').classList.remove('hidden');
+    if (!pending.length) return;
+  } else {
+    archiveSelected = { gids: list, method: 'pages', dltype: 'res', isAll: false };
+    const isBatch = list.length > 1;
+    $('#archive-modal-title').textContent = isBatch ? `选择转存方式（${list.length} 个画廊）` : '选择转存方式';
+    $('#archive-info').textContent = isBatch ? '批量归档价格按各画廊计算，这里以第一个为例…' : '查询归档价格中…';
+    $('#archive-modal').classList.remove('hidden');
+  }
   try {
-    const info = await api(`/api/archive/info/${list[0]}`);
+    const info = await api(`/api/archive/info/${sampleGid}`);
     let html = `<label style="display:flex;gap:10px;align-items:center;padding:8px 0;cursor:pointer">
       <input type="radio" name="arc-method" value="pages" checked>
       <span>逐页下载（免费，吃图片额度）</span></label>`;
@@ -1023,11 +1026,11 @@ async function openArchiveModal(gids) {
       const r = info.resampled, o = info.original;
       html += `<label style="display:flex;gap:10px;align-items:center;padding:8px 0;cursor:pointer">
         <input type="radio" name="arc-method" value="archive">
-        <span>归档下载 1280x：${r ? r.size_mib + ' MiB · ' + r.gp.toLocaleString() + ' GP' + (isBatch ? '/本' : '') : '价格未知'}</span></label>`;
+        <span>归档下载 1280x：${r ? r.size_mib + ' MiB · ' + r.gp.toLocaleString() + ' GP' + ((isAll || list.length > 1) ? '/本' : '') : '价格未知'}</span></label>`;
       if (o) {
         html += `<label style="display:flex;gap:10px;align-items:center;padding:8px 0;cursor:pointer">
           <input type="radio" name="arc-method" value="archive-org">
-          <span>归档下载 原图：${o.size_mib} MiB · ${o.gp.toLocaleString()} GP${isBatch ? '/本' : ''}</span></label>`;
+          <span>归档下载 原图：${o.size_mib} MiB · ${o.gp.toLocaleString()} GP${(isAll || list.length > 1) ? '/本' : ''}</span></label>`;
       }
       html += '<p class="hint" style="margin-top:8px;color:var(--warning)">归档会扣 GP/Credits（每个画廊分别扣），确认后才真正扣费。</p>';
     } else {
@@ -1047,9 +1050,11 @@ on('#archive-confirm', 'click', async () => {
   btn.disabled = true;
   try {
     const isBatch = archiveSelected.gids.length > 1;
-    const url = isBatch ? '/api/onedrive/upload-all' : `/api/onedrive/upload/${archiveSelected.gids[0]}`;
+    const url = (isBatch || archiveSelected.isAll) ? '/api/onedrive/upload-all'
+                                                   : `/api/onedrive/upload/${archiveSelected.gids[0]}`;
     const payload = { method: archiveSelected.method, dltype: archiveSelected.dltype };
     if (isBatch) payload.gids = archiveSelected.gids;
+    // 全量模式不带 gids → 后端处理所有未 done
     const res = await api(url, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
