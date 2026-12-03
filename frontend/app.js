@@ -11,7 +11,7 @@ window.addEventListener('error', (e) => {
 
 const state = {
   all: [], filtered: [], categories: new Map(),
-  activeCategory: null, query: '', sort: 'gid',
+  activeCategory: null, activeStatus: null, query: '', sort: 'gid',
   config: null, taskTimer: null, loading: true,
   odStatus: null,
 };
@@ -104,6 +104,31 @@ function buildIndex() {
     state.categories.set(c, (state.categories.get(c) || 0) + 1);
   });
   renderCategoryFilters();
+  renderStatusFilters();
+}
+
+function renderStatusFilters() {
+  const box = $('#status-filters');
+  if (!box) return;
+  const counts = { done: 0, pending: 0, gone: 0, failed: 0 };
+  state.all.forEach((g) => {
+    const st = (g.onedrive || {}).state || 'pending';
+    if (st in counts) counts[st]++;
+    else if (st === 'uploading' || st === 'missing') counts.pending++;
+  });
+  const defs = [['done', '已转存'], ['pending', '未转存'], ['gone', '已下架'], ['failed', '转存失败']];
+  box.innerHTML =
+    `<button class="chip ${state.activeStatus === null ? 'active' : ''}" data-status="">全部状态<span class="chip-count">${state.all.length}</span></button>` +
+    defs.map(([k, label]) =>
+      `<button class="chip st-${k} ${state.activeStatus === k ? 'active' : ''}" data-status="${k}">${label}<span class="chip-count">${counts[k]}</span></button>`
+    ).join('');
+  $$('#status-filters .chip').forEach((btn) => {
+    btn.onclick = () => {
+      state.activeStatus = btn.dataset.status || null;
+      renderStatusFilters();
+      applyFilters();
+    };
+  });
 }
 
 function updateStats(stats) {
@@ -152,6 +177,11 @@ function applyFilters() {
   const q = state.query.trim().toLowerCase();
   state.filtered = state.all.filter((g) => {
     if (state.activeCategory && (g.favcat || '未分类') !== state.activeCategory) return false;
+    if (state.activeStatus) {
+      const st = (g.onedrive || {}).state || 'pending';
+      const norm = (st === 'uploading' || st === 'missing') ? 'pending' : st;
+      if (norm !== state.activeStatus) return false;
+    }
     if (!q) return true;
     const haystack = [g.title, g.title_jpn, g.favcat, g.category, (g.tags || []).join(' ')]
       .join(' ').toLowerCase();
@@ -363,6 +393,9 @@ async function openSettings() {
     $('#cfg-serial-mode').checked = !!state.config.serial_mode;
     $('#cfg-io-guard').checked = state.config.io_guard_enabled !== false;
     $('#cfg-fadvise').checked = !!state.config.fadvise_enabled;
+    $('#cfg-pages-concurrency').value = state.config.pages_fetch_concurrency ?? 3;
+    $('#cfg-pages-throttle').value = state.config.pages_fetch_throttle ?? 0.3;
+    $('#cfg-max-pages-filter').value = state.config.max_pages_filter ?? 500;
     $('#cfg-io-high').value = state.config.io_guard_high ?? 55;
     $('#cfg-io-low').value = state.config.io_guard_low ?? 20;
     $('#cfg-sched-enabled').checked = !!sched.enabled;
@@ -474,6 +507,9 @@ async function saveSettings() {
         serial_mode: $('#cfg-serial-mode').checked,
         io_guard_enabled: $('#cfg-io-guard').checked,
         fadvise_enabled: $('#cfg-fadvise').checked,
+        pages_fetch_concurrency: Math.max(1, Math.min(8, Number($('#cfg-pages-concurrency').value) || 3)),
+        pages_fetch_throttle: Math.max(0, Math.min(3, Number($('#cfg-pages-throttle').value) || 0)),
+        max_pages_filter: Math.max(0, Number($('#cfg-max-pages-filter').value) || 0),
         io_guard_high: Math.max(5, Math.min(100, Number($('#cfg-io-high').value) || 55)),
         io_guard_low: Math.max(1, Math.min(90, Number($('#cfg-io-low').value) || 20)),
       }),
@@ -1070,7 +1106,12 @@ async function openArchiveModal(gids, isAll = false) {
   // 全量模式：用第一个未转存画廊查价作示例，提交时不带 gids（后端按全部未 done 处理）
   let sampleGid = list[0];
   if (isAll) {
-    const pending = state.all.filter(g => (g.onedrive || {}).state !== 'done');
+    const maxPages = Number(state.config?.max_pages_filter ?? 500);
+    const pending = state.all.filter(g => {
+      if ((g.onedrive || {}).state === 'done') return false;
+      if (maxPages > 0 && Number(g.filecount || 0) > maxPages) return false;
+      return true;
+    });
     archiveSelected = { gids: [], method: 'pages', dltype: 'res', isAll: true };
     sampleGid = pending[0]?.gid || list[0];
     $('#archive-modal-title').textContent = `选择转存方式（全部 ${pending.length} 个未转存）`;

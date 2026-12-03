@@ -291,7 +291,7 @@ class GalleryGone(Exception):
 
 
 def get_all_pages(site, gid, token, cookie_str, progress=None, heartbeat=None,
-                  cache_dir=None, cache_ttl=24 * 3600):
+                  cache_dir=None, cache_ttl=24 * 3600, concurrency=3, throttle=0.3):
     """抓取画廊全部图片页（EH 每页只显示 20 个缩略图，需翻页）
     progress: 回调 (已翻页数, 已收集图片数)，让前端显示"抓列表 x 页"
     heartbeat: 心跳回调，翻页期间定期打卡，避免看门狗误判卡死
@@ -318,46 +318,95 @@ def get_all_pages(site, gid, token, cookie_str, progress=None, heartbeat=None,
         except (OSError, ValueError, TypeError):
             pass  # 缓存损坏则忽略，走正常抓取
 
-    all_pages, seen = [], set()
-    p = 0
-    while True:
+    all_pages, seen, seen_lock = [], set(), __import__("threading").Lock()
+
+    def fetch_list_page(p):
+        """抓一页缩略图列表 HTML（带重试），返回 html 或 None"""
         url = f"{site['host']}/g/{gid}/{token}/" + (f"?p={p}" if p else "")
-        if heartbeat:
-            heartbeat()  # 每页开始前打卡
-        if progress:
-            progress(p + 1, len(all_pages))  # 上报"正在抓第 p+1 页"
-        html = ""
         for attempt in range(3):
             if heartbeat:
-                heartbeat()  # 每次重试前打卡
+                heartbeat()
             try:
                 _, html = probe.http_get(url, cookie_str, site["host"])
-                break
+                return html
             except urllib.error.HTTPError as exc:
                 if exc.code == 404:
                     raise GalleryGone(f"画廊已从 EH 删除（404）: gid={gid}") from exc
                 if attempt < 2:
                     time.sleep(1.5 * (attempt + 1))
-                else:
-                    raise
             except Exception:
                 if attempt < 2:
                     time.sleep(1.5 * (attempt + 1))
-                else:
+        return None
+
+    def collect(html):
+        """解析 html 里的图片页条目，线程安全去重"""
+        if not html:
+            return
+        for pg in parse_gallery_pages(html):
+            with seen_lock:
+                if pg["page"] not in seen:
+                    seen.add(pg["page"])
+                    all_pages.append(pg)
+
+    # 先串行抓第 0 页，解析总页数（EH 分页 HTML 里有 ?p=N 链接）
+    if progress:
+        progress(1, 0)
+    html0 = fetch_list_page(0)
+    collect(html0)
+    total_pages = 0
+    if html0:
+        ps = [int(x) for x in re.findall(r"[?&]p=(\d+)", html0)]
+        total_pages = max(ps) if ps else 0
+
+    if total_pages > 0 and concurrency > 1:
+        # 并发抓 1..total_pages（带节流），失败页最后串行补抓
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        failed = []
+        done = 0
+        with ThreadPoolExecutor(max_workers=concurrency) as ex:
+            fut_map = {}
+            for p in range(1, total_pages + 1):
+                if heartbeat:
+                    heartbeat()
+                fut_map[ex.submit(fetch_list_page, p)] = p
+                if throttle > 0:
+                    time.sleep(throttle)
+            for fut in as_completed(fut_map):
+                p = fut_map[fut]
+                done += 1
+                if progress:
+                    progress(done + 1, len(all_pages))
+                try:
+                    collect(fut.result())
+                except GalleryGone:
                     raise
-        pages = parse_gallery_pages(html)
-        for pg in pages:
-            key = pg["page"]
-            if key not in seen:
-                seen.add(key)
-                all_pages.append(pg)
-        # 判断是否还有下一页：<a href="...?p=p+1"
-        if not re.search(r'[?&]p=%d\b' % (p + 1), html):
-            break
-        p += 1
-        time.sleep(0.2)
-        if p > 500:  # 安全上限（500×20=10000 页）；旧值50导致1165页画廊被截断到1020
-            break
+                except Exception:
+                    failed.append(p)
+        # 串行补抓失败页
+        for p in failed:
+            if heartbeat:
+                heartbeat()
+            collect(fetch_list_page(p))
+        print(f"[抓页] {gid}: 并发{concurrency}抓 {total_pages+1} 页，补抓 {len(failed)} 页")
+    else:
+        # 兜底：解析不到总页数则串行翻页（原逻辑）
+        p = 1
+        last_html = html0
+        while last_html:
+            if progress:
+                progress(p + 1, len(all_pages))
+            h = fetch_list_page(p)
+            if not h:
+                break
+            collect(h)
+            # 靠"下一页链接"判断是否继续（抓完第p页，检查有无指向p+1的链接）
+            if not re.search(r"[?&]p=%d\b" % (p + 1), h):
+                break
+            last_html = h
+            p += 1
+            if p > 500:
+                break
     all_pages.sort(key=lambda x: x["page"])
     # 写入缓存（失败不影响主流程）
     if cache_file:

@@ -612,3 +612,9 @@ details.advanced[open] summary:before { content: '▾ '; }
 .task-track-bar > div { height: 100%; background: var(--accent); border-radius: 3px; transition: width .3s; }
 .card-badge.od-gone { color: var(--warning); border-color: rgba(239,159,39,.45); background: rgba(239,159,39,.16); font-weight: 600; }
 .task-speed { color: var(--accent); font-weight: 600; white-space: nowrap; }
+.status-filters { margin-bottom: 10px; padding-bottom: 10px; border-bottom: 1px dashed var(--border); }
+.status-filters .chip { border-radius: 20px; }
+.status-filters .chip.st-done.active { background: rgba(93,219,160,.2); border-color: var(--success); color: var(--success); }
+.status-filters .chip.st-pending.active { background: rgba(124,140,255,.2); border-color: var(--accent); color: var(--accent); }
+.status-filters .chip.st-gone.active { background: rgba(245,181,68,.18); border-color: var(--warning); color: var(--warning); }
+.status-filters .chip.st-failed.active { background: rgba(240,115,139,.18); border-color: var(--danger); color: var(--danger); }

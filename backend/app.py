@@ -648,7 +648,9 @@ def _pipeline_download(gid, meta, cfg, sites, site_map, method, dltype, total, i
                                        heartbeat=heartbeat, io_guard=io_guard,
                                        use_fadvise=bool(cfg.get("fadvise_enabled", False)),
                                        list_progress=list_progress,
-                                       pages_cache_dir=str(DATA_ROOT / "_pages_cache"))
+                                       pages_cache_dir=str(DATA_ROOT / "_pages_cache"),
+                                       concurrency=int(cfg.get("pages_fetch_concurrency", 3)),
+                                       throttle=float(cfg.get("pages_fetch_throttle", 0.3)))
     return archive
 
 
@@ -1157,6 +1159,9 @@ class Handler(BaseHTTPRequestHandler):
                 "download_workers": cfg.get("download_workers", 2),
                 "stall_timeout_sec": cfg.get("stall_timeout_sec", 600),
                 "serial_mode": cfg.get("serial_mode", True),
+                "max_pages_filter": cfg.get("max_pages_filter", 500),
+                "pages_fetch_concurrency": cfg.get("pages_fetch_concurrency", 3),
+                "pages_fetch_throttle": cfg.get("pages_fetch_throttle", 0.3),
                 "fadvise_enabled": cfg.get("fadvise_enabled", False),
                 "io_guard_enabled": cfg.get("io_guard_enabled", True),
                 "io_guard_high": cfg.get("io_guard_high", 55),
@@ -1794,6 +1799,12 @@ class Handler(BaseHTTPRequestHandler):
                 cfg["serial_mode"] = bool(body["serial_mode"])
             if "fadvise_enabled" in body:
                 cfg["fadvise_enabled"] = bool(body["fadvise_enabled"])
+            if "max_pages_filter" in body:
+                cfg["max_pages_filter"] = max(0, int(body["max_pages_filter"]))
+            if "pages_fetch_concurrency" in body:
+                cfg["pages_fetch_concurrency"] = max(1, min(8, int(body["pages_fetch_concurrency"])))
+            if "pages_fetch_throttle" in body:
+                cfg["pages_fetch_throttle"] = max(0, min(3.0, float(body["pages_fetch_throttle"])))
             if "io_guard_enabled" in body:
                 cfg["io_guard_enabled"] = bool(body["io_guard_enabled"])
             if "io_guard_high" in body:
@@ -1865,13 +1876,25 @@ class Handler(BaseHTTPRequestHandler):
                     gids.append(gid)
             else:
                 gids = []
+                # 一键转存过滤超大漫画（页数阈值可设，默认500；0=不过滤）
+                max_pages_filter = float(cfg.get("max_pages_filter", 500))
+                skipped_big = 0
                 for item in store.list_all(DATA_ROOT):
                     od = item.get("onedrive") or {}
                     if od.get("state") in ("done", "uploading", "gone"):
                         continue
                     if only_failed and od.get("state") != "failed":
                         continue
+                    if max_pages_filter > 0:
+                        try:
+                            if int(item.get("filecount") or 0) > max_pages_filter:
+                                skipped_big += 1
+                                continue
+                        except (ValueError, TypeError):
+                            pass
                     gids.append(item["gid"])
+                if skipped_big:
+                    print(f"[转存] 按页数过滤跳过 {skipped_big} 个 >{int(max_pages_filter)} 页的画廊")
             if not gids:
                 return self._send(200, {"ok": True, "message": "没有需要转存的画廊", "count": 0})
             method = body.get("method", "pages")
