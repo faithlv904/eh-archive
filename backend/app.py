@@ -644,8 +644,7 @@ def _pipeline_download(gid, meta, cfg, sites, site_map, method, dltype, total, i
                 enabled=bool(cfg.get("io_guard_enabled", True)),
                 on_pause=heartbeat,  # 暂停期间也打卡，看门狗不误判卡死
                 on_event=lambda paused, psi: track_set(
-                    "download", stage="等待IO缓解" if paused else "下载原图",
-                    note=(f"IO压力 {psi:.0f}%" if psi is not None else "")),
+                    "download", stage="等待IO缓解" if paused else "下载原图"),
             )
             eh_client.download_gallery(site, gid, meta.get("token", ""), cookie_str,
                                        archive, quality=quality, progress=dl_progress,

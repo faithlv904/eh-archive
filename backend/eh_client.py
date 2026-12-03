@@ -418,6 +418,9 @@ def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original",
 
     pages_todo = [p for p in pages if p["page"] not in existing_pages]
     done_count = len(existing_pages)  # 进度从已下载数开始
+    # 续传时立即上报初始进度，否则前端在第一页下载完成前一直显示 0%
+    if resume_mode and progress:
+        progress(done_count, total, bytes_done)
 
     # WEBP/JPG 已是压缩格式，DEFLATE 几乎无收益却持续吃 CPU+IO；
     # 小磁盘机器上压缩 1GB+ 动图合集会把 IO 队列打满。改用 STORED 直接存字节。

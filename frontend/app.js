@@ -522,7 +522,8 @@ async function startSync() {
 function updateTaskBar(t) {
   $('#task-message').textContent = t.error ? `失败：${t.error}` : (t.message || '处理中…');
   $('#task-stage').textContent = t.stage ? `[${t.stage}]` : (t.queued ? '[排队中]' : '');
-  $('#task-count').textContent = t.total ? `${t.count || 0}/${t.total}` : (t.count ? `${t.count} 个` : '');
+  const unit = t.type === 'upload' || t.type === 'verify' || t.type === 'delete' ? '本' : '项';
+  $('#task-count').textContent = t.total ? `${t.count || 0}/${t.total} ${unit}` : (t.count ? `${t.count} ${unit}` : '');
   $('#task-pct').textContent = t.percent ? `${t.percent}%` : '';
   $('#btn-sync').disabled = false;  // 任务可排队，不再禁用
   $('#task-bar').style.width = `${Math.max(0, Math.min(100, t.percent || 0))}%`;
