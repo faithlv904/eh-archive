@@ -215,11 +215,17 @@ def task_set(**kwargs):
         TASK.update(kwargs)
 
 
+# 看门狗：最近一次进度推进的时间戳（track_set 更新百分比时自动刷新）
+PROGRESS_TS = {"at": time.time()}
+
+
 def track_set(track, **kwargs):
     """更新双轨状态中的一条（download / upload / single）"""
     with TASK_LOCK:
         t = TASK.setdefault("tracks", {}).setdefault(track, {})
         t.update(kwargs)
+        if "percent" in kwargs or "stage" in kwargs:
+            PROGRESS_TS["at"] = time.time()
 
 
 def track_reset():
@@ -709,16 +715,32 @@ def run_upload(gids, method="pages", dltype="res"):
                     path.unlink(missing_ok=True)
 
         import threading as _threading
+        # 看门狗：进度超过阈值无推进 → 自动中断，避免大画廊卡死永久挂起
+        stall_limit = max(60, float(cfg.get("stall_timeout_sec", 300)))
+        PROGRESS_TS["at"] = time.time()
+        watchdog = {"fired": False}
         t_dl = _threading.Thread(target=downloader, daemon=True)
         t_up = _threading.Thread(target=uploader, daemon=True)
         t_dl.start(); t_up.start()
         while t_dl.is_alive() or t_up.is_alive():
             t_dl.join(timeout=0.5); t_up.join(timeout=0.5)
+            if not watchdog["fired"] and time.time() - PROGRESS_TS["at"] > stall_limit:
+                watchdog["fired"] = True
+                print(f"[看门狗] 进度 {stall_limit}s 无推进，自动中断任务")
+                with TASK_LOCK:
+                    TASK["cancel_requested"] = True
+                    TASK["error"] = f"任务疑似卡死（{int(stall_limit)}秒无进展），已自动中断"
+                store.set_od_state(DATA_ROOT, gids[done_counter["n"]] if done_counter["n"] < len(gids) else gids[-1],
+                                   "failed", error=TASK["error"])
         # 清理流水线残留 zip（取消或异常时）
         for leftover in pipeline_dir.glob("*.zip"):
             if is_cancelled():
                 leftover.unlink(missing_ok=True)
         ok = done_counter["n"]
+        if watchdog["fired"]:
+            task_set(running=False, message=f"已中断：疑似卡死（完成 {ok}/{total}）",
+                     count=ok, stage="卡死中断", started_at=None)
+            return
         if is_cancelled():
             task_set(running=False, message=f"已取消（完成 {ok}/{total}）", count=ok,
                      stage="已取消", started_at=None)
@@ -1053,6 +1075,7 @@ class Handler(BaseHTTPRequestHandler):
                 "delay": cfg.get("delay", 1.5),
                 "download_delay": cfg.get("download_delay", 0.15),
                 "download_workers": cfg.get("download_workers", 2),
+                "stall_timeout_sec": cfg.get("stall_timeout_sec", 300),
                 "min_free_gb": cfg.get("min_free_gb", 5),
                 "schedule": sched_info,
                 "onedrive": {
@@ -1676,6 +1699,8 @@ class Handler(BaseHTTPRequestHandler):
                 cfg["download_delay"] = max(0, min(5, float(body["download_delay"])))
             if "download_workers" in body:
                 cfg["download_workers"] = max(1, min(16, int(body["download_workers"])))
+            if "stall_timeout_sec" in body:
+                cfg["stall_timeout_sec"] = max(60, min(1800, int(body["stall_timeout_sec"])))
             save_cfg(cfg)
             return self._send(200, {"ok": True, "max_pages": cfg.get("max_pages", 0),
                                     "download_delay": cfg.get("download_delay", 0.15)})
