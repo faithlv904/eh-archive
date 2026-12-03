@@ -67,8 +67,15 @@ TASK = {
     "started_at": None,
     "error": None,
     "cancel_requested": False,
+    "label": "",
+    "queue_pos": 0,
 }
 TASK_LOCK = threading.Lock()
+
+# 任务队列：等待执行的任务 [{id, type, label, target}]
+TASK_QUEUE = []
+QUEUE_LOCK = threading.Lock()
+QUEUE_SEQ = {"n": 0}
 
 # 定时调度状态
 SCHED = {
@@ -212,14 +219,31 @@ def request_cancel():
         return True
 
 
-def start_task(task_type, target):
-    """统一的任务启动入口，手动与定时共用"""
+def queue_snapshot():
+    with QUEUE_LOCK:
+        return [{"id": it["id"], "type": it["type"], "label": it["label"]}
+                for it in TASK_QUEUE]
+
+
+def _task_wrapper(target):
+    """任务执行完/异常后，自动启动队列里的下一个"""
+    try:
+        target()
+    except Exception as exc:
+        task_set(running=False, error=str(exc), message=f"任务异常: {exc}")
+    finally:
+        with QUEUE_LOCK:
+            nxt = TASK_QUEUE.pop(0) if TASK_QUEUE else None
+        if nxt:
+            _start_task_now(nxt["type"], nxt["target"], nxt["label"])
+
+
+def _start_task_now(task_type, target, label=""):
     with TASK_LOCK:
-        if TASK["running"]:
-            return False, dict(TASK)
         TASK.update({
             "running": True,
             "type": task_type,
+            "label": label or task_type,
             "page": 0,
             "count": 0,
             "total": 0,
@@ -229,9 +253,40 @@ def start_task(task_type, target):
             "started_at": time.time(),
             "error": None,
             "cancel_requested": False,
+            "queue_pos": 0,
         })
-    threading.Thread(target=target, daemon=True).start()
-    return True, task_snapshot()
+    threading.Thread(target=_task_wrapper, args=(target,), daemon=True).start()
+
+
+def start_task(task_type, target, label=""):
+    """任务入队：空闲立即执行，忙则排队。返回 (是否接受, 快照)"""
+    with TASK_LOCK:
+        busy = TASK["running"]
+    if not busy:
+        _start_task_now(task_type, target, label)
+        return True, task_snapshot()
+    with QUEUE_LOCK:
+        QUEUE_SEQ["n"] += 1
+        TASK_QUEUE.append({"id": QUEUE_SEQ["n"], "type": task_type,
+                           "label": label or task_type, "target": target})
+        pos = len(TASK_QUEUE)
+    return True, {"queued": True, "position": pos, "type": task_type, "label": label or task_type}
+
+
+def cancel_queued(task_id):
+    with QUEUE_LOCK:
+        for i, it in enumerate(TASK_QUEUE):
+            if it["id"] == task_id:
+                TASK_QUEUE.pop(i)
+                return True
+    return False
+
+
+def clear_queue():
+    with QUEUE_LOCK:
+        n = len(TASK_QUEUE)
+        TASK_QUEUE.clear()
+    return n
 
 
 def scheduler_loop():
@@ -259,7 +314,7 @@ def scheduler_loop():
             print(f"[定时] 触发同步（间隔 {SCHED['interval_hours']} 小时）")
             with TASK_LOCK:
                 SYNC_AUTO_FLAG["trigger"] = "scheduled"
-            start_task("sync", run_sync)
+            start_task("sync", run_sync, "抓取收藏夹")
             with SCHED_LOCK:
                 SCHED["last_run"] = time.time()
                 SCHED["next_run"] = time.time() + interval
@@ -437,10 +492,47 @@ OD_STATES = {}  # OAuth state 防 CSRF，进程内短期保存
 SYNC_AUTO_FLAG = {"trigger": None}  # 标记同步触发方式：manual/auto/scheduled/skip（模块级，跨线程可读）
 
 
+def auto_verify_remote(gids, cfg):
+    """转存前自动核对：扫描 OneDrive 已有文件，匹配 gid 标为 done，避免重复下载。
+    返回 (已存在数量, 剩余待转存 gid 列表)
+    """
+    remote_folder = (cfg.get("onedrive") or {}).get("folder", "EH Archive")
+    try:
+        remote_files = onedrive.list_files(remote_folder).get("files", [])
+    except Exception as exc:
+        print(f"[转存前核对] 扫描失败（跳过，按原计划转存）: {exc}")
+        return 0, list(gids)
+    remote_gids = set()
+    for rf in remote_files:
+        m = re.match(r"^(\d+)_", rf["name"])
+        if m:
+            remote_gids.add(m.group(1))
+    already, todo = [], []
+    for gid in gids:
+        if gid in remote_gids:
+            meta = store.load_meta(DATA_ROOT, gid) or {}
+            store.set_od_state(DATA_ROOT, gid, "done",
+                               remote_path=next((rf["path"] for rf in remote_files
+                                                 if rf["name"].startswith(gid + "_")), ""))
+            already.append(gid)
+        else:
+            todo.append(gid)
+    if already:
+        print(f"[转存前核对] 发现 {len(already)} 个已在 OneDrive，跳过下载")
+    return len(already), todo
+
+
 def run_upload(gids):
     """后台任务：下载画廊 zip → 上传 OneDrive → 删除本地 zip → 更新状态"""
     try:
         cfg = load_cfg()
+        # 转存前自动核对，避免重复下载已转存的画廊
+        task_set(message="转存前核对 OneDrive…", stage="核对远端")
+        _, gids = auto_verify_remote(gids, cfg)
+        if not gids:
+            task_set(running=False, message="全部已转存（核对后无需下载）", count=0,
+                     stage="完成", percent=100, started_at=None)
+            return
         od_cfg = cfg.get("onedrive") or {}
         remote_folder = od_cfg.get("folder", "EH Archive")
         quality = od_cfg.get("quality", "original")
@@ -487,10 +579,11 @@ def run_upload(gids):
                         task_set(message=f"{gid} 下载原图 {done}/{allpages}", stage="下载原图",
                                  percent=int(idx * 100 / total + pct / total) if total else pct)
                     dl_delay = float(cfg.get("download_delay", 0.15))
+                    workers = int(cfg.get("download_workers", 2))
                     ok, pages = eh_client.download_gallery(
                         site, gid, meta.get("token", ""), cookie_str,
                         archive, quality=quality, progress=dl_progress, delay=dl_delay,
-                        cancel=is_cancelled,
+                        cancel=is_cancelled, workers=workers,
                     )
                     task_set(message=f"{gid} 已打包 {ok}/{pages} 张，上传中", stage="打包完成")
 
@@ -565,7 +658,7 @@ def run_upload_with_sync(gids):
 
 
 def start_upload(gids):
-    return start_task("upload", lambda: run_upload_with_sync(gids))
+    return start_task("upload", lambda: run_upload_with_sync(gids), f"转存 {len(gids)} 个画廊")
 
 
 def run_download_local(gid):
@@ -819,6 +912,7 @@ class Handler(BaseHTTPRequestHandler):
                 "max_pages": cfg.get("max_pages", 0),
                 "delay": cfg.get("delay", 1.5),
                 "download_delay": cfg.get("download_delay", 0.15),
+                "download_workers": cfg.get("download_workers", 2),
                 "min_free_gb": cfg.get("min_free_gb", 5),
                 "schedule": sched_info,
                 "onedrive": {
@@ -916,7 +1010,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, records)
 
         if path == "/api/task":
-            return self._send(200, task_snapshot())
+            snap = task_snapshot()
+            snap["queue"] = queue_snapshot()
+            return self._send(200, snap)
 
         if path == "/api/diagnostics":
             return self._send(200, diagnostics.run_all(load_cfg()))
@@ -1302,7 +1398,7 @@ class Handler(BaseHTTPRequestHandler):
             gids = [str(g).strip() for g in (body.get("gids") or []) if str(g).isdigit()]
             if not gids:
                 return self._send(400, {"error": "没有选中画廊"})
-            ok, snap = start_task("batch_download", lambda: run_download_batch(gids))
+            ok, snap = start_task("batch_download", lambda: run_download_batch(gids), f"批量下载 {len(gids)} 个")
             if not ok:
                 return self._send(409, {"error": "已有任务在运行", "task": snap})
             return self._send(200, {"ok": True, "count": len(gids), "task": snap})
@@ -1312,7 +1408,7 @@ class Handler(BaseHTTPRequestHandler):
             delete_remote = bool(body.get("delete_remote", True))
             if not gids:
                 return self._send(400, {"error": "没有选中画廊"})
-            ok, snap = start_task("batch_delete", lambda: run_delete_batch(gids, delete_remote))
+            ok, snap = start_task("batch_delete", lambda: run_delete_batch(gids, delete_remote), f"批量取消收藏 {len(gids)} 个")
             if not ok:
                 return self._send(409, {"error": "已有任务在运行", "task": snap})
             return self._send(200, {"ok": True, "count": len(gids), "task": snap})
@@ -1322,8 +1418,17 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": ok, "task": task_snapshot(),
                                     "message": "已发送取消请求" if ok else "当前没有运行中的任务"})
 
+        if path.startswith("/api/task/queue/cancel/"):
+            task_id = path.split("/")[-1]
+            ok = cancel_queued(int(task_id)) if task_id.isdigit() else False
+            return self._send(200, {"ok": ok, "queue": queue_snapshot()})
+
+        if path == "/api/task/queue/clear":
+            n = clear_queue()
+            return self._send(200, {"ok": True, "cleared": n, "queue": queue_snapshot()})
+
         if path == "/api/sync":
-            ok, snap = start_task("sync", run_sync)
+            ok, snap = start_task("sync", run_sync, "抓取收藏夹")
             if not ok:
                 return self._send(409, {"error": "已有任务在运行", "task": snap})
             with SCHED_LOCK:
@@ -1408,6 +1513,8 @@ class Handler(BaseHTTPRequestHandler):
                 cfg["max_pages"] = max(0, int(body["max_pages"]))
             if "download_delay" in body:
                 cfg["download_delay"] = max(0, min(5, float(body["download_delay"])))
+            if "download_workers" in body:
+                cfg["download_workers"] = max(1, min(16, int(body["download_workers"])))
             save_cfg(cfg)
             return self._send(200, {"ok": True, "max_pages": cfg.get("max_pages", 0),
                                     "download_delay": cfg.get("download_delay", 0.15)})
@@ -1451,7 +1558,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True})
 
         if path == "/api/onedrive/verify":
-            ok, snap = start_task("verify", run_verify)
+            ok, snap = start_task("verify", run_verify, "核对 OneDrive")
             if not ok:
                 return self._send(409, {"error": "已有任务在运行", "task": snap})
             return self._send(200, {"ok": True, "task": snap})
@@ -1508,7 +1615,7 @@ class Handler(BaseHTTPRequestHandler):
             od = meta.get("onedrive") or {}
             if od.get("state") != "done" or not od.get("remote_path"):
                 return self._send(400, {"error": "该画廊尚未转存到 OneDrive"})
-            ok, snap = start_task("download_local", lambda: run_download_local(gid))
+            ok, snap = start_task("download_local", lambda: run_download_local(gid), f"下载 {gid}")
             if not ok:
                 return self._send(409, {"error": "已有任务在运行", "task": snap})
             return self._send(200, {"ok": True, "task": snap})

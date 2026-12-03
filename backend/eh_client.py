@@ -202,7 +202,16 @@ def get_all_pages(site, gid, token, cookie_str, progress=None):
     p = 0
     while True:
         url = f"{site['host']}/g/{gid}/{token}/" + (f"?p={p}" if p else "")
-        _, html = probe.http_get(url, cookie_str, site["host"])
+        html = ""
+        for attempt in range(3):
+            try:
+                _, html = probe.http_get(url, cookie_str, site["host"])
+                break
+            except Exception:
+                if attempt < 2:
+                    time.sleep(1.5 * (attempt + 1))
+                else:
+                    raise
         pages = parse_gallery_pages(html)
         for pg in pages:
             key = pg["page"]
@@ -222,18 +231,41 @@ def get_all_pages(site, gid, token, cookie_str, progress=None):
     return all_pages
 
 
-def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original", progress=None, delay=0.15, cancel=None):
-    """下载整个画廊并打包为 zip，返回 (成功图片数, 总页数)
+def _download_one_page(site, gid, p, cookie_str, quality, retries=2):
+    """下载单页图片，返回 (page, ext, data)；失败重试后返回 None"""
+    import random
+    for attempt in range(retries + 1):
+        try:
+            info = get_gallery_page_token(site, gid, p["ptoken"], p["page"], cookie_str)
+            img_url = info["original"] if (quality == "original" and info["original"]) else (info["display"] or info["original"])
+            if not img_url:
+                return None
+            req = urllib.request.Request(
+                img_url,
+                headers={"User-Agent": probe.UA, "Cookie": cookie_str, "Referer": site["host"]},
+            )
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                data = resp.read()
+            if len(data) < 100:
+                return None
+            ext = ".webp" if "webp" in img_url.lower() else ".jpg"
+            return p["page"], ext, data
+        except Exception:
+            if attempt < retries:
+                time.sleep(1.2 * (attempt + 1) + random.random() * 0.5)
+    return None
 
-    quality:
-        original - 优先原图（fullimg.php），额度消耗大（10×MB）
-        standard  - 标准画质（图片页展示图，通常 1280x），额度消耗小
-    delay: 每页之间的间隔秒数（默认 0.15；调小可加速，但过低可能触发风控）
+
+def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original", progress=None, delay=0.15, cancel=None, workers=2):
+    """下载整个画廊并打包为 zip（并发加速），返回 (成功图片数, 总页数)
+
+    workers: 并发下载线程数（默认 2；调高更快但更易触发风控）
+    delay: 每个任务启动前的间隔（并发下作用于任务提交节奏）
     """
     if quality not in ("original", "standard"):
         quality = "original"
     import zipfile
-    import io as _io
+    from concurrent.futures import ThreadPoolExecutor, as_completed
 
     pages = get_all_pages(site, gid, token, cookie_str)
     if not pages:
@@ -242,37 +274,35 @@ def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original",
     total = len(pages)
     dest_zip.parent.mkdir(parents=True, exist_ok=True)
     tmp_zip = dest_zip.with_suffix(".zip.tmp")
-    ok = 0
-    with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED, compresslevel=4) as zf:
-        for idx, p in enumerate(pages):
+    results = {}
+    done_count = 0
+    workers = max(1, min(16, int(workers)))
+
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        futures = {}
+        for p in pages:
             if cancel and cancel():
                 raise InterruptedError("用户取消")
-            try:
-                info = get_gallery_page_token(site, gid, p["ptoken"], p["page"], cookie_str)
-                if quality == "original" and info["original"]:
-                    img_url = info["original"]
-                else:
-                    # standard 或原图不可用时用展示图
-                    img_url = info["display"] or info["original"]
-                if not img_url:
-                    continue
-                req = urllib.request.Request(
-                    img_url,
-                    headers={"User-Agent": probe.UA, "Cookie": cookie_str, "Referer": site["host"]},
-                )
-                with urllib.request.urlopen(req, timeout=60) as resp:
-                    data = resp.read()
-                if len(data) < 100:
-                    continue
-                ext = ".webp" if "webp" in img_url.lower() else ".jpg"
-                zf.writestr(f"{p['page']:04d}{ext}", data)
-                ok += 1
-            except Exception:
-                pass
-            if progress:
-                progress(idx + 1, total)
+            fut = ex.submit(_download_one_page, site, gid, p, cookie_str, quality)
+            futures[fut] = p["page"]
             if delay > 0:
                 time.sleep(delay)
+        for fut in as_completed(futures):
+            r = fut.result()
+            done_count += 1
+            if r:
+                results[r[0]] = (r[1], r[2])
+            if progress:
+                progress(done_count, total)
+
+    ok = 0
+    with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED, compresslevel=4) as zf:
+        for p in pages:
+            page_num = p["page"]
+            if page_num in results:
+                ext, data = results[page_num]
+                zf.writestr(f"{page_num:04d}{ext}", data)
+                ok += 1
     if ok == 0:
         tmp_zip.unlink(missing_ok=True)
         raise RuntimeError("所有图片下载失败")

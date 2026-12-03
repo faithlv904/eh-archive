@@ -560,3 +560,17 @@ details.advanced[open] summary:before { content: '▾ '; }
 .card.selected { outline: 2px solid var(--accent); outline-offset: 2px; cursor: pointer; }
 .card.selected::after { content: "✓"; position: absolute; top: 8px; left: 8px; width: 26px; height: 26px; display: flex; align-items: center; justify-content: center; background: var(--accent); color: #fff; border-radius: 50%; font-size: 15px; z-index: 3; }
 .card { position: relative; }
+
+.viewer-tip { font-size: 11px; }
+@media (max-width: 640px) { .viewer-tip { display: none; } }
+
+.gallery-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 4px 0 10px; }
+
+.queuebar { margin: 0 16px 12px; padding: 10px 14px; background: var(--surface); border: 1px solid var(--border-light); border-radius: 10px; }
+.queuebar.hidden { display: none; }
+.queue-head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; margin-bottom: 6px; }
+.queue-item { display: flex; align-items: center; gap: 10px; padding: 6px 0; font-size: 12px; border-top: 1px solid var(--border); }
+.queue-order { width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; background: var(--surface-2); border-radius: 50%; font-size: 11px; }
+.queue-label { flex: 1; }
+.queue-cancel { width: 24px; height: 24px; border: 1px solid var(--border); background: transparent; color: var(--muted); border-radius: 6px; cursor: pointer; font-size: 15px; }
+.queue-cancel:hover { color: var(--danger, #f0738b); border-color: var(--danger, #f0738b); }

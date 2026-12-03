@@ -222,7 +222,25 @@ function render() {
     </article>`;
   }).join('');
   $$('.card').forEach((card) => {
+    let pressTimer = null, longPressed = false, startX = 0, startY = 0;
+    card.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      startX = e.clientX; startY = e.clientY; longPressed = false;
+      pressTimer = setTimeout(() => {
+        longPressed = true;
+        if (!batchMode) enterBatchMode();
+        toggleBatchSelect(card.dataset.gid, card);
+      }, 500);
+    });
+    card.addEventListener('pointermove', (e) => {
+      if (Math.abs(e.clientX - startX) > 10 || Math.abs(e.clientY - startY) > 10) {
+        clearTimeout(pressTimer);  // 移动了，取消长按
+      }
+    }, {passive:true});
+    card.addEventListener('pointerup', () => clearTimeout(pressTimer));
+    card.addEventListener('pointercancel', () => clearTimeout(pressTimer));
     card.onclick = () => {
+      if (longPressed) { longPressed = false; return; }  // 长按触发的 click 忽略
       if (batchMode) toggleBatchSelect(card.dataset.gid, card);
       else openModal(card.dataset.gid);
     };
@@ -251,11 +269,14 @@ function exitBatchMode() {
   $('#btn-batch-mode').classList.remove('active');
   $$('.card').forEach(c => c.classList.remove('selected'));
 }
+function enterBatchMode() {
+  batchMode = true;
+  $('#batchbar').classList.remove('hidden');
+  $('#btn-batch-mode').classList.add('active');
+  updateBatchBar();
+}
 on('#btn-batch-mode', 'click', () => {
-  batchMode = !batchMode;
-  $('#batchbar').classList.toggle('hidden', !batchMode);
-  $('#btn-batch-mode').classList.toggle('active', batchMode);
-  if (!batchMode) exitBatchMode(); else updateBatchBar();
+  if (batchMode) exitBatchMode(); else enterBatchMode();
 });
 on('#batch-all', 'click', () => {
   const cards = $$('.card');
@@ -357,6 +378,7 @@ async function openSettings() {
     const sched = state.config.schedule || {};
     $('#cfg-max-pages').value = state.config.max_pages ?? 0;
     $('#cfg-download-delay').value = state.config.download_delay ?? 0.15;
+    $('#cfg-download-workers').value = state.config.download_workers ?? 2;
     $('#cfg-sched-enabled').checked = !!sched.enabled;
     $('#cfg-sched-hours').value = sched.interval_hours ?? 24;
     $('#cfg-next-sync').textContent = sched.enabled && sched.next_run
@@ -465,6 +487,7 @@ async function saveSettings() {
       body: JSON.stringify({
         max_pages: Number($('#cfg-max-pages').value) || 0,
         download_delay: Math.max(0, Number($('#cfg-download-delay').value) || 0),
+        download_workers: Math.max(1, Math.min(16, Number($('#cfg-download-workers').value) || 2)),
       }),
     });
     await api('/api/config/schedule', {
@@ -510,11 +533,27 @@ async function startSync() {
 
 function updateTaskBar(t) {
   $('#task-message').textContent = t.error ? `失败：${t.error}` : (t.message || '处理中…');
-  $('#task-stage').textContent = t.stage ? `[${t.stage}]` : '';
+  $('#task-stage').textContent = t.stage ? `[${t.stage}]` : (t.queued ? '[排队中]' : '');
   $('#task-count').textContent = t.total ? `${t.count || 0}/${t.total}` : (t.count ? `${t.count} 个` : '');
   $('#task-pct').textContent = t.percent ? `${t.percent}%` : '';
-  $('#btn-sync').disabled = !!t.running;
+  $('#btn-sync').disabled = false;  // 任务可排队，不再禁用
   $('#task-bar').style.width = `${Math.max(0, Math.min(100, t.percent || 0))}%`;
+  renderQueue(t.queue || []);
+}
+function renderQueue(queue) {
+  const bar = $('#queuebar');
+  if (!bar) return;
+  bar.classList.toggle('hidden', queue.length === 0);
+  $('#queue-count').textContent = queue.length ? `(${queue.length})` : '';
+  $('#queue-list').innerHTML = queue.map((it, i) =>
+    `<div class="queue-item"><span class="queue-order">${i + 1}</span><span class="queue-label">${escapeHtml(it.label || it.type)}</span><button class="queue-cancel" data-id="${it.id}" title="取消排队">×</button></div>`
+  ).join('');
+  $$('.queue-cancel').forEach(b => {
+    b.onclick = async () => {
+      try { await api(`/api/task/queue/cancel/${b.dataset.id}`, {method:'POST', body:'{}'}); }
+      catch (err) { toast(err.message); }
+    };
+  });
 }
 
 function pollTask() {
@@ -957,8 +996,22 @@ on('#btn-delete-gallery', 'click', deleteGallery);
 
 // ---- 在线观看 ----
 let viewerState = { gid: null, page: 1, total: 0, title: '' };
+const viewerCache = new Map();   // 预加载的图片 {gid:page -> Image}
+function preloadPage(gid, page) {
+  if (!page || page < 1 || (viewerState.total && page > viewerState.total)) return;
+  const key = `${gid}:${page}`;
+  if (viewerCache.has(key)) return;
+  const img = new Image();
+  img.src = `/api/view/${gid}/${page}`;
+  viewerCache.set(key, img);
+  if (viewerCache.size > 12) {
+    const first = viewerCache.keys().next().value;
+    viewerCache.delete(first);
+  }
+}
 function openViewer(gid, title, pages) {
   viewerState = { gid, page: 1, total: pages || 0, title };
+  viewerCache.clear();
   $('#viewer-title').textContent = title;
   $('#viewer').classList.remove('hidden');
   loadViewerPage();
@@ -970,11 +1023,17 @@ function loadViewerPage() {
   $('#viewer-prev').disabled = page <= 1;
   $('#viewer-next').disabled = !!total && page >= total;
   $('#viewer-loading').classList.remove('hidden');
+  $('#viewer-loading').textContent = '加载中…';
   const img = $('#viewer-img');
   img.style.opacity = '0.4';
   img.onload = () => { img.style.opacity = '1'; $('#viewer-loading').classList.add('hidden'); };
   img.onerror = () => { $('#viewer-loading').textContent = '加载失败（可能是额度受限或网络问题）'; img.style.opacity = '1'; };
-  img.src = `/api/view/${gid}/${page}?t=${Date.now()}`;
+  const key = `${gid}:${page}`;
+  const cached = viewerCache.get(key);
+  img.src = `/api/view/${gid}/${page}`;
+  // 预加载后 3 页 + 前 1 页
+  for (let d = 1; d <= 3; d++) preloadPage(gid, page + d);
+  preloadPage(gid, page - 1);
 }
 function viewerGo(delta) {
   const p = viewerState.page + delta;
@@ -1029,14 +1088,29 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'ArrowRight') viewerGo(1);
   if (e.key === 'Escape') closeViewer();
 });
-let touchX = null;
-on('#viewer-stage', 'touchstart', (e) => { touchX = e.touches[0].clientX; }, {passive:true});
+let touchX = null, touchMoved = false;
+on('#viewer-stage', 'touchstart', (e) => { touchX = e.touches[0].clientX; touchMoved = false; }, {passive:true});
+on('#viewer-stage', 'touchmove', (e) => {
+  if (touchX !== null && Math.abs(e.touches[0].clientX - touchX) > 30) touchMoved = true;
+}, {passive:true});
 on('#viewer-stage', 'touchend', (e) => {
   if (touchX === null) return;
   const dx = e.changedTouches[0].clientX - touchX;
-  if (Math.abs(dx) > 50) viewerGo(dx < 0 ? 1 : -1);
+  if (Math.abs(dx) > 50) { viewerGo(dx < 0 ? 1 : -1); touchMoved = true; }
   touchX = null;
 }, {passive:true});
+on('#viewer-stage', 'click', (e) => {
+  if (touchMoved) { touchMoved = false; return; }  // 滑动后不触发点击翻页
+  const rect = e.currentTarget.getBoundingClientRect();
+  const rel = (e.clientX - rect.left) / rect.width;
+  if (rel < 0.32) viewerGo(-1);
+  else if (rel > 0.68) viewerGo(1);
+  // 中间 36% 不翻页（留给放大查看）
+});
+on('#queue-clear', 'click', async () => {
+  try { const r = await api('/api/task/queue/clear', {method:'POST', body:'{}'}); toast(`已清空 ${r.cleared} 个排队任务`); }
+  catch (err) { toast(err.message); }
+});
 on('#task-dismiss', 'click', async () => {
   try {
     await api('/api/task/cancel', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
