@@ -639,8 +639,8 @@ def _pipeline_download(gid, meta, cfg, sites, site_map, method, dltype, total, i
             # IO 背压：PSI 压力大时暂停提交新下载，保护小磁盘机器
             import io_guard as _io_guard
             guard = _io_guard.IOGuard(
-                high=float(cfg.get("io_guard_high", 40)),
-                low=float(cfg.get("io_guard_low", 15)),
+                high=float(cfg.get("io_guard_high", 55)),
+                low=float(cfg.get("io_guard_low", 20)),
                 enabled=bool(cfg.get("io_guard_enabled", True)),
                 on_pause=heartbeat,  # 暂停期间也打卡，看门狗不误判卡死
                 on_event=lambda paused, psi: track_set(
@@ -1129,8 +1129,8 @@ class Handler(BaseHTTPRequestHandler):
                 "download_workers": cfg.get("download_workers", 2),
                 "stall_timeout_sec": cfg.get("stall_timeout_sec", 600),
                 "io_guard_enabled": cfg.get("io_guard_enabled", True),
-                "io_guard_high": cfg.get("io_guard_high", 40),
-                "io_guard_low": cfg.get("io_guard_low", 15),
+                "io_guard_high": cfg.get("io_guard_high", 55),
+                "io_guard_low": cfg.get("io_guard_low", 20),
                 "min_free_gb": cfg.get("min_free_gb", 5),
                 "schedule": sched_info,
                 "onedrive": {

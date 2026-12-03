@@ -17,8 +17,8 @@ import time
 PSI_PATH = "/proc/pressure/io"
 
 # 默认阈值（some avg10 百分比）：超过 high 暂停，降到 low 以下恢复
-DEFAULT_HIGH = 40.0
-DEFAULT_LOW = 15.0
+DEFAULT_HIGH = 55.0
+DEFAULT_LOW = 20.0
 CHECK_INTERVAL = 2.0       # 暂停期间每 2 秒复查一次
 MAX_PAUSE_SEC = 30 * 60    # 连续暂停超过 30 分钟自动放弃（防永久挂起）
 

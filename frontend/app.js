@@ -361,8 +361,8 @@ async function openSettings() {
     $('#cfg-download-workers').value = state.config.download_workers ?? 2;
     $('#cfg-stall-timeout').value = state.config.stall_timeout_sec ?? 600;
     $('#cfg-io-guard').checked = state.config.io_guard_enabled !== false;
-    $('#cfg-io-high').value = state.config.io_guard_high ?? 40;
-    $('#cfg-io-low').value = state.config.io_guard_low ?? 15;
+    $('#cfg-io-high').value = state.config.io_guard_high ?? 55;
+    $('#cfg-io-low').value = state.config.io_guard_low ?? 20;
     $('#cfg-sched-enabled').checked = !!sched.enabled;
     $('#cfg-sched-hours').value = sched.interval_hours ?? 24;
     $('#cfg-next-sync').textContent = sched.enabled && sched.next_run
@@ -474,8 +474,8 @@ async function saveSettings() {
         download_workers: Math.max(1, Math.min(16, Number($('#cfg-download-workers').value) || 2)),
         stall_timeout_sec: Math.max(60, Math.min(3600, Number($('#cfg-stall-timeout').value) || 600)),
         io_guard_enabled: $('#cfg-io-guard').checked,
-        io_guard_high: Math.max(5, Math.min(100, Number($('#cfg-io-high').value) || 40)),
-        io_guard_low: Math.max(1, Math.min(90, Number($('#cfg-io-low').value) || 15)),
+        io_guard_high: Math.max(5, Math.min(100, Number($('#cfg-io-high').value) || 55)),
+        io_guard_low: Math.max(1, Math.min(90, Number($('#cfg-io-low').value) || 20)),
       }),
     });
     await api('/api/config/schedule', {
