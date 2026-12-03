@@ -388,45 +388,83 @@ def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original",
     # 旧实现把所有图片攒在 results 字典里最后统一写，1020 页原图会吃几个 GB 内存导致 OOM。
     # 文件名带 4 位页码，阅读器按文件名排序即可，zip 内物理顺序不影响阅读。
     import threading as _threading
+    import re as _re
     zip_lock = _threading.Lock()
     bytes_done = 0  # 累计已下载字节数，用于计算实时速度
+
+    # ---- 断点续传：复用 .zip.tmp 里已下载的页 ----
+    existing_pages = set()
+    resume_mode = False
+    if tmp_zip.exists() and tmp_zip.stat().st_size > 0:
+        try:
+            with zipfile.ZipFile(tmp_zip, "r") as zf_old:
+                bad = zf_old.testzip()  # 校验已写数据完整性
+                if bad is None:
+                    for name in zf_old.namelist():
+                        m = _re.match(r"^(\d+)\.", name)
+                        if m:
+                            existing_pages.add(int(m.group(1)))
+                            bytes_done += zf_old.getinfo(name).file_size
+                    resume_mode = bool(existing_pages)
+                    if resume_mode:
+                        print(f"[续传] {gid}: 已有 {len(existing_pages)}/{total} 页，跳过已下载")
+                else:
+                    print(f"[续传] {gid}: 检测到损坏页 {bad}，放弃续传从头下载")
+        except (zipfile.BadZipFile, OSError) as exc:
+            print(f"[续传] {gid}: zip.tmp 无法读取({exc})，放弃续传从头下载")
+        if not resume_mode:
+            tmp_zip.unlink(missing_ok=True)
+            bytes_done = 0
+
+    pages_todo = [p for p in pages if p["page"] not in existing_pages]
+    done_count = len(existing_pages)  # 进度从已下载数开始
+
     # WEBP/JPG 已是压缩格式，DEFLATE 几乎无收益却持续吃 CPU+IO；
     # 小磁盘机器上压缩 1GB+ 动图合集会把 IO 队列打满。改用 STORED 直接存字节。
-    with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_STORED) as zf:
-        with ThreadPoolExecutor(max_workers=workers) as ex:
-            pending = set()
-            it = iter(pages)
-            def submit_next():
-                for p in it:
-                    if cancel and cancel():
-                        raise InterruptedError("用户取消")
-                    fut = ex.submit(_download_one_page, site, gid, p, cookie_str, quality, 2, heartbeat)
-                    pending.add(fut)
-                    if delay > 0:
-                        time.sleep(delay)
-                    return True
-                return False
-            for _ in range(workers):
-                if not submit_next():
-                    break
-            while pending:
-                finished = as_completed(list(pending))
-                for fut in finished:
-                    r = fut.result()
-                    pending.discard(fut)
-                    done_count += 1
-                    if r:
-                        page_num, ext, data = r
-                        bytes_done += len(data)
-                        with zip_lock:
-                            zf.writestr(f"{page_num:04d}{ext}", data)
-                        ok += 1
-                        del r, data  # 立即释放内存
-                    if progress:
-                        progress(done_count, total, bytes_done)
-                    submit_next()
-    if ok == 0:
+    # 续传时用 'a' 追加模式（保留已有页），否则 'w' 新建。
+    zip_mode = "a" if resume_mode else "w"
+    if pages_todo:
+        with zipfile.ZipFile(tmp_zip, zip_mode, zipfile.ZIP_STORED) as zf:
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                pending = set()
+                it = iter(pages_todo)
+                def submit_next():
+                    for p in it:
+                        if cancel and cancel():
+                            raise InterruptedError("用户取消")
+                        fut = ex.submit(_download_one_page, site, gid, p, cookie_str, quality, 2, heartbeat)
+                        pending.add(fut)
+                        if delay > 0:
+                            time.sleep(delay)
+                        return True
+                    return False
+                for _ in range(workers):
+                    if not submit_next():
+                        break
+                while pending:
+                    finished = as_completed(list(pending))
+                    for fut in finished:
+                        r = fut.result()
+                        pending.discard(fut)
+                        done_count += 1
+                        if r:
+                            page_num, ext, data = r
+                            bytes_done += len(data)
+                            with zip_lock:
+                                zf.writestr(f"{page_num:04d}{ext}", data)
+                            ok += 1
+                            del r, data  # 立即释放内存
+                        if progress:
+                            progress(done_count, total, bytes_done)
+                        submit_next()
+    else:
+        # 全部页已在 tmp 中（上次下完但没 rename），直接接续完成
+        ok = len(existing_pages)
+        if progress:
+            progress(total, total, bytes_done)
+    final_ok = ok + len(existing_pages)  # 本次新下载 + 续传复用
+    if final_ok == 0:
         tmp_zip.unlink(missing_ok=True)
         raise RuntimeError("所有图片下载失败")
     tmp_zip.replace(dest_zip)
-    return ok, total
+    return final_ok, total
