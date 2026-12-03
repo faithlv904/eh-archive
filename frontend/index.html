@@ -327,27 +327,9 @@
         <option value="standard">标准画质（1280x，额度消耗小）</option>
       </select>
       <p class="hint">你的 EH 额度是 IP 制且当前可能受限。批量转存建议用标准画质，省额度；单本收藏想要高清再选原图。</p>
-      <details class="advanced" id="od-advanced" open>
-        <summary>凭据模式（可选：注册自己的 Azure 应用，实现自动回调）</summary>
-        <div class="od-mode-info" id="od-mode-info"></div>
-        <label>应用 ID (client_id)</label>
-        <input id="cfg-od-client" type="text" placeholder="留空=内置公共凭据（仅 localhost 可用）">
-        <label>客户端密钥 (client_secret)</label>
-        <input id="cfg-od-secret" type="password" placeholder="留空=内置公共凭据">
-        <label>回调地址 (redirect_uri)</label>
-        <input id="cfg-od-redirect" type="text" placeholder="域名访问必填：https://eh.example.com/api/onedrive/callback">
-        <div class="od-setup-steps">
-          <b>可选：域名访问自动化注册步骤（个人账号需先有 Azure 租户；否则直接用粘贴授权码，跳过这里）：</b>
-          <ol>
-            <li>打开 <a href="https://portal.azure.com/#blade/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" target="_blank">Azure 门户 → 应用注册</a>，点「新注册」</li>
-            <li>名称随意（如 eh-archive），账户类型选「任何组织和个人 Microsoft 账户」</li>
-            <li>重定向 URI 选 <b>Web</b>，填：<code id="od-callback-example">https://eh.example.com/api/onedrive/callback</code>（改成你的域名）</li>
-            <li>「证书和密码」→ 新建客户端密码，复制其<b>值</b>（只显示一次）</li>
-            <li>「API 权限」→ Microsoft Graph → 委托权限 → 勾选 <code>User.Read</code>、<code>Files.ReadWrite.All</code></li>
-            <li>把「应用程序(客户端) ID」和上一步的密码值填到上面两栏，回调地址填第 3 步的地址，保存</li>
-          </ol>
-        </div>
-      </details>
+      <!-- 凭据模式(自定义Azure应用)已移除：域名访问用粘贴授权码，无需Azure应用。
+           redirect_uri 保留隐藏字段，兼容已有配置与后端保存逻辑 -->
+      <input id="cfg-od-redirect" type="hidden" value="">
       <p class="hint" id="od-hint"></p>
       <details class="advanced" id="od-token-panel">
         <summary>迁移授权令牌（本机授权一次，搬到服务器用）</summary>

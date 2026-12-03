@@ -409,36 +409,22 @@ async function openSettings() {
     }
     const od = state.config.onedrive || {};
     $('#cfg-od-provider').value = od.provider || 'global';
-    $('#cfg-od-client').value = od.using_public_client ? '' : (od.client_id || '');
-    $('#cfg-od-secret').value = '';
-    $('#cfg-od-secret').placeholder = od.using_public_client ? '留空使用内置公共凭据' : '已保存，留空不修改';
     $('#cfg-od-folder').value = od.folder || 'EH Archive';
     $('#cfg-od-redirect').value = od.redirect_uri || '';
     $('#cfg-od-quality').value = od.quality || 'original';
     $('#od-hint').textContent = od.provider === 'cn'
       ? '世纪互联只支持组织账号。需要填自己的 Azure 应用。'
       : '';
-    // 检测访问模式：域名 + 公共凭据 → 提示注册 Azure 应用
+    // 检测访问模式：域名访问用粘贴授权码（无需 Azure 应用）
     try {
       const mode = await api('/api/onedrive/mode');
       const warn = $('#od-mode-warning');
-      const info = $('#od-mode-info');
-      $('#od-callback-example').textContent = mode.recommended_redirect;
-      $('#cfg-od-redirect').placeholder = mode.is_local
-        ? '本机访问可留空（公共凭据自动用 localhost:53682）'
-        : mode.recommended_redirect;
       if (mode.needs_azure_app) {
         warn.classList.remove('hidden');
-        info.innerHTML = '<span class="muted">当前模式：域名访问 + 公共凭据 → 用「粘贴授权码」方式授权，无需 Azure 应用</span>';
         $('#od-hint').textContent = `域名访问（${mode.host}）：点「连接 OneDrive」→ 登录微软 → 把地址栏整段网址粘回弹窗，无需注册 Azure 应用。`;
-      } else if (mode.is_local) {
-        warn.classList.add('hidden');
-        info.innerHTML = '<span class="muted">当前模式：本机访问 → 可直接用内置公共凭据，不用注册 Azure 应用。</span>';
-        $('#od-hint').textContent = '本机访问：直接点顶部「连接 OneDrive」→ 微软登录 → 同意即可，无需注册 Azure 应用。';
       } else {
         warn.classList.add('hidden');
-        info.innerHTML = '<span class="muted">当前模式：域名访问 + 自定义 Azure 应用，配置正确。</span>';
-        $('#od-hint').textContent = '已配置自定义应用，可正常使用 OneDrive。';
+        $('#od-hint').textContent = '点顶部「连接 OneDrive」→ 微软登录 → 同意即可。';
       }
     } catch (_) {}
     const required = {
@@ -532,8 +518,6 @@ async function saveSettings() {
       redirect_uri: $('#cfg-od-redirect').value.trim(),
       quality: $('#cfg-od-quality').value,
     };
-    if ($('#cfg-od-client').value.trim()) odBody.client_id = $('#cfg-od-client').value.trim();
-    if ($('#cfg-od-secret').value.trim()) odBody.client_secret = $('#cfg-od-secret').value.trim();
     await api('/api/config/onedrive', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(odBody),
@@ -998,9 +982,8 @@ async function odAuth() {
     }, 1500);
   } catch (err) {
     if (err.need_azure_app) {
-      toast('域名访问需先注册 Azure 应用，已打开设置');
+      toast('请用「粘贴授权码」方式连接 OneDrive');
       openSettings();
-      $('#od-advanced').open = true;
     } else {
       toast(`授权失败：${err.message}`);
     }
