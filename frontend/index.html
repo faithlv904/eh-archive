@@ -227,39 +227,65 @@
       <div class="section-head"><span class="section-icon">◷</span><h3>同步</h3></div>
       <!-- max-pages 隐藏：默认抓全部，用户无需接触；由 JS 保持默认值 0 -->
       <input id="cfg-max-pages" type="hidden" value="0">
-      <div class="setting-row2">
-        <div><label>翻页间隔（秒）</label><input id="cfg-delay" type="number" step="0.1" min="0.5" value="1.5"></div>
-        <div><label>下载页间隔（秒）</label><input id="cfg-download-delay" type="number" step="0.05" min="0" max="5" value="0.15"></div>
-        <div><label>并发下载数</label><input id="cfg-download-workers" type="number" step="1" min="1" max="16" value="2"></div>
-        <div><label>卡死检测（秒）</label><input id="cfg-stall-timeout" type="number" step="30" min="60" max="3600" value="600"></div>
-      </div>
+      <!-- 核心开关：常用，放主区域 -->
       <label class="setting-chk"><input id="cfg-serial-mode" type="checkbox" checked> 串行模式（下载完再上传，IO 更平稳）</label>
-      <label class="setting-chk"><input id="cfg-io-guard" type="checkbox" checked> IO 压力保护（压力大时暂停）</label>
+      <label class="setting-chk"><input id="cfg-io-guard" type="checkbox" checked> IO 压力保护（压力大时自动暂停）</label>
       <label>一键转存页数上限（超过则跳过，0=不限制）</label>
       <input id="cfg-max-pages-filter" type="number" step="50" min="0" value="500">
-      <p class="hint">默认 500 页：一键转存会跳过超大漫画，避免卡死小服务器。单个手动转存不受此限制。</p>
+      <p class="hint">默认 500 页：一键转存跳过超大漫画，避免卡死小服务器。单个手动转存不受此限制。</p>
+
       <details class="advanced">
-        <summary>高级：IO 阈值与定时同步</summary>
-        <p class="hint">卡死检测判定「连续无进度」时长，不是任务总时长。</p>
-        <div class="setting-row2">
-          <div><label>翻页并发数</label><input id="cfg-pages-concurrency" type="number" step="1" min="1" max="8" value="3"></div>
-          <div><label>翻页间隔（秒）</label><input id="cfg-pages-throttle" type="number" step="0.1" min="0" max="3" value="0.3"></div>
+        <summary>性能与高级设置</summary>
+
+        <div class="tune-group">
+          <div class="tune-title">① 抓取收藏夹</div>
+          <label>翻页间隔（秒）</label>
+          <input id="cfg-delay" type="number" step="0.1" min="0.5" value="1.5">
+          <p class="hint">同步收藏列表时每次翻页的等待时间， EH 对频率敏感，建议 ≥1 秒。</p>
         </div>
-        <div class="threshold-row">
-          <span>暂停</span><input id="cfg-io-high" type="number" step="5" min="5" max="100" value="55"> %
-          <span>恢复</span><input id="cfg-io-low" type="number" step="5" min="1" max="90" value="20"> %
+
+        <div class="tune-group">
+          <div class="tune-title">② 抓取画廊页数列表</div>
+          <div class="setting-row2">
+            <div><label>并发数</label><input id="cfg-pages-concurrency" type="number" step="1" min="1" max="8" value="3"></div>
+            <div><label>请求间隔（秒）</label><input id="cfg-pages-throttle" type="number" step="0.1" min="0" max="3" value="0.3"></div>
+          </div>
+          <p class="hint">下载一本漫画前先抓它的页数列表（1165 页需翻 59 次）。并发加速，间隔防限流。结果缓存 24h 复用。</p>
         </div>
-        <p class="hint">读不到 PSI 时自动降级为不暂停。</p>
-        <label class="setting-chk"><input id="cfg-fadvise" type="checkbox"> 写盘后立即回收缓存（fadvise，实验性，默认关）</label>
-        <p class="hint">每张图写完就让内核释放缓存，避免脏页堆积。可能反而加重 IO 阻塞，请先实测再开。</p>
-        <div class="toggle-row">
-          <label class="toggle-label">定时同步</label>
-          <label class="switch"><input id="cfg-sched-enabled" type="checkbox"><span class="slider"></span></label>
+
+        <div class="tune-group">
+          <div class="tune-title">③ 下载图片</div>
+          <div class="setting-row2">
+            <div><label>并发数</label><input id="cfg-download-workers" type="number" step="1" min="1" max="16" value="2"></div>
+            <div><label>页间隔（秒）</label><input id="cfg-download-delay" type="number" step="0.05" min="0" max="5" value="0.15"></div>
+          </div>
+          <label>卡死检测（秒）</label>
+          <input id="cfg-stall-timeout" type="number" step="30" min="60" max="3600" value="600">
+          <p class="hint">并发数建议 1–4，调高更快但更易触发风控；卡死检测判定「连续无进度」时长。</p>
         </div>
-        <label>同步间隔（小时）</label>
-        <input id="cfg-sched-hours" type="number" step="0.5" min="0.5" max="720" value="24">
-        <p class="hint" id="sched-hint">定时同步在应用运行时生效。</p>
-        <p class="hint" id="cfg-next-sync" style="color:var(--accent)"></p>
+
+        <div class="tune-group">
+          <div class="tune-title">④ IO 保护</div>
+          <div class="threshold-row">
+            <span>暂停</span><input id="cfg-io-high" type="number" step="5" min="5" max="100" value="55"> %
+            <span>恢复</span><input id="cfg-io-low" type="number" step="5" min="1" max="90" value="20"> %
+          </div>
+          <p class="hint">PSI 达暂停值自动减速、降到恢复值继续；读不到 PSI 时自动降级为不暂停。</p>
+          <label class="setting-chk"><input id="cfg-fadvise" type="checkbox"> 写盘后立即回收缓存（fadvise，实验性，默认关）</label>
+          <p class="hint">可能反而加重 IO 阻塞，请先实测再开。</p>
+        </div>
+
+        <div class="tune-group">
+          <div class="tune-title">⑤ 定时同步</div>
+          <div class="toggle-row">
+            <label class="toggle-label">定时抓取收藏夹</label>
+            <label class="switch"><input id="cfg-sched-enabled" type="checkbox"><span class="slider"></span></label>
+          </div>
+          <label>间隔（小时）</label>
+          <input id="cfg-sched-hours" type="number" step="0.5" min="0.5" max="720" value="24">
+          <p class="hint" id="sched-hint">应用运行时生效。</p>
+          <p class="hint" id="cfg-next-sync" style="color:var(--accent)"></p>
+        </div>
       </details>
     </section>
 

@@ -501,6 +501,7 @@ async function saveSettings() {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         max_pages: Number($('#cfg-max-pages').value) || 0,
+        delay: Math.max(0.5, Number($('#cfg-delay').value) || 1.5),
         download_delay: Math.max(0, Number($('#cfg-download-delay').value) || 0),
         download_workers: Math.max(1, Math.min(16, Number($('#cfg-download-workers').value) || 2)),
         stall_timeout_sec: Math.max(60, Math.min(3600, Number($('#cfg-stall-timeout').value) || 600)),

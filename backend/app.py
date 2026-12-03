@@ -1785,6 +1785,8 @@ class Handler(BaseHTTPRequestHandler):
             cfg = load_cfg()
             if "max_pages" in body:
                 cfg["max_pages"] = max(0, int(body["max_pages"]))
+            if "delay" in body:
+                cfg["delay"] = max(0.5, min(10.0, float(body["delay"])))
             if "download_delay" in body:
                 cfg["download_delay"] = max(0, min(5, float(body["download_delay"])))
             if "download_workers" in body:
