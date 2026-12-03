@@ -236,8 +236,8 @@
       <label>并发下载数</label>
       <input id="cfg-download-workers" type="number" step="1" min="1" max="16" value="2">
       <label>卡死检测阈值（秒）</label>
-      <input id="cfg-stall-timeout" type="number" step="30" min="60" max="1800" value="300">
-      <p class="hint">进度超过这个时间没有任何推进，自动中断任务并报错，避免大画廊卡死永久挂起。默认 300 秒（5分钟），最小 60 秒。</p>
+      <input id="cfg-stall-timeout" type="number" step="30" min="60" max="3600" value="600">
+      <p class="hint">进度超过这个时间没有任何推进，自动中断任务并报错，避免大画廊卡死永久挂起。默认 600 秒（10分钟）。判定的是「连续无进度」时长，不是任务总时长——一直在大下载不会被中断。</p>
       <p class="hint">同时下载几页图片。默认 2，调高更快但更易触发风控；建议 1–4。</p>
       <div class="toggle-row">
         <label class="toggle-label">定时同步</label>

@@ -333,10 +333,14 @@ def get_all_pages(site, gid, token, cookie_str, progress=None):
     return all_pages
 
 
-def _download_one_page(site, gid, p, cookie_str, quality, retries=2):
-    """下载单页图片，返回 (page, ext, data)；失败重试后返回 None"""
+def _download_one_page(site, gid, p, cookie_str, quality, retries=2, heartbeat=None):
+    """下载单页图片，返回 (page, ext, data)；失败重试后返回 None
+    heartbeat: 每次开始下载/重试时调用，用于看门狗判断「还活着」
+    """
     import random
     for attempt in range(retries + 1):
+        if heartbeat:
+            heartbeat()  # 心跳：单页开始下载/重试都算活动
         try:
             info = get_gallery_page_token(site, gid, p["ptoken"], p["page"], cookie_str)
             img_url = info["original"] if (quality == "original" and info["original"]) else (info["display"] or info["original"])
@@ -358,7 +362,7 @@ def _download_one_page(site, gid, p, cookie_str, quality, retries=2):
     return None
 
 
-def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original", progress=None, delay=0.15, cancel=None, workers=2):
+def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original", progress=None, delay=0.15, cancel=None, workers=2, heartbeat=None):
     """下载整个画廊并打包为 zip（并发加速），返回 (成功图片数, 总页数)
 
     workers: 并发下载线程数（默认 2；调高更快但更易触发风控）
@@ -393,7 +397,7 @@ def download_gallery(site, gid, token, cookie_str, dest_zip, quality="original",
                 for p in it:
                     if cancel and cancel():
                         raise InterruptedError("用户取消")
-                    fut = ex.submit(_download_one_page, site, gid, p, cookie_str, quality)
+                    fut = ex.submit(_download_one_page, site, gid, p, cookie_str, quality, 2, heartbeat)
                     pending.add(fut)
                     if delay > 0:
                         time.sleep(delay)

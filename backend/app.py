@@ -596,9 +596,12 @@ def _pipeline_download(gid, meta, cfg, sites, site_map, method, dltype, total, i
                          percent=int(idx * 100 / total + pct / total) if total else pct)
             dl_delay = float(cfg.get("download_delay", 0.15))
             workers = int(cfg.get("download_workers", 2))
+            def heartbeat():
+                PROGRESS_TS["at"] = time.time()  # 单页开始/重试都打卡，避免慢页被误判卡死
             eh_client.download_gallery(site, gid, meta.get("token", ""), cookie_str,
                                        archive, quality=quality, progress=dl_progress,
-                                       delay=dl_delay, cancel=is_cancelled, workers=workers)
+                                       delay=dl_delay, cancel=is_cancelled, workers=workers,
+                                       heartbeat=heartbeat)
     return archive
 
 
@@ -716,7 +719,7 @@ def run_upload(gids, method="pages", dltype="res"):
 
         import threading as _threading
         # 看门狗：进度超过阈值无推进 → 自动中断，避免大画廊卡死永久挂起
-        stall_limit = max(60, float(cfg.get("stall_timeout_sec", 300)))
+        stall_limit = max(60, float(cfg.get("stall_timeout_sec", 600)))
         PROGRESS_TS["at"] = time.time()
         watchdog = {"fired": False}
         t_dl = _threading.Thread(target=downloader, daemon=True)
@@ -1075,7 +1078,7 @@ class Handler(BaseHTTPRequestHandler):
                 "delay": cfg.get("delay", 1.5),
                 "download_delay": cfg.get("download_delay", 0.15),
                 "download_workers": cfg.get("download_workers", 2),
-                "stall_timeout_sec": cfg.get("stall_timeout_sec", 300),
+                "stall_timeout_sec": cfg.get("stall_timeout_sec", 600),
                 "min_free_gb": cfg.get("min_free_gb", 5),
                 "schedule": sched_info,
                 "onedrive": {
@@ -1700,7 +1703,7 @@ class Handler(BaseHTTPRequestHandler):
             if "download_workers" in body:
                 cfg["download_workers"] = max(1, min(16, int(body["download_workers"])))
             if "stall_timeout_sec" in body:
-                cfg["stall_timeout_sec"] = max(60, min(1800, int(body["stall_timeout_sec"])))
+                cfg["stall_timeout_sec"] = max(60, min(3600, int(body["stall_timeout_sec"])))
             save_cfg(cfg)
             return self._send(200, {"ok": True, "max_pages": cfg.get("max_pages", 0),
                                     "download_delay": cfg.get("download_delay", 0.15)})
