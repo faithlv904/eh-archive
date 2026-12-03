@@ -208,7 +208,7 @@ function render() {
       : odState === 'failed'
         ? '<span class="card-badge od-failed">转存失败</span>'
         : odState === 'uploading'
-          ? '<span class="card-badge" style="color:var(--warning)">上传中</span>'
+          ? '<span class="card-badge" style="color:var(--warning)">⟳ 转存中…</span>'
           : '';
     return `<article class="card" data-gid="${g.gid}">
       <div class="card-media">${media}${badge}${site}${odBadge}</div>
@@ -274,8 +274,9 @@ on('#batch-download', 'click', async () => {
       method: 'POST', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({ gids: [...batchSelected] }),
     });
-    updateTaskBar(res.task); $('#taskbar').classList.remove('hidden'); pollTask();
+    updateTaskBar(res.task); $('#task-panel').classList.remove('hidden'); pollTask();
     toast(`已提交 ${res.count} 个下载`);
+    exitBatchMode();
   } catch (err) { toast(err.message); }
 });
 on('#batch-delete', 'click', async () => {
@@ -285,7 +286,7 @@ on('#batch-delete', 'click', async () => {
       method: 'POST', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({ gids: [...batchSelected], delete_remote: true }),
     });
-    updateTaskBar(res.task); $('#taskbar').classList.remove('hidden'); pollTask();
+    updateTaskBar(res.task); $('#task-panel').classList.remove('hidden'); pollTask();
     toast(`已提交 ${res.count} 个取消收藏`);
     exitBatchMode();
   } catch (err) { toast(err.message); }
@@ -498,7 +499,7 @@ async function startSync() {
   try {
     const res = await api('/api/sync', { method: 'POST' });
     if (res.task) updateTaskBar(res.task);
-    $('#taskbar').classList.remove('hidden');
+    $('#task-panel').classList.remove('hidden');
     toast('同步任务已启动');
     pollTask();
   } catch (err) { toast(`启动失败：${err.message}`); }
@@ -583,7 +584,7 @@ function pollTask() {
         clearInterval(state.taskTimer);
         state.taskTimer = null;
         $('#task-bar').style.width = '100%';
-        setTimeout(() => $('#taskbar').classList.add('hidden'), 2000);
+        setTimeout(() => $('#task-panel').classList.add('hidden'), 2000);
         await loadGalleries();
         toast(t.error ? '同步失败' : '同步完成');
       }
@@ -598,7 +599,7 @@ async function downloadLocal() {
       method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}',
     });
     closeModal();
-    $('#taskbar').classList.remove('hidden');
+    $('#task-panel').classList.remove('hidden');
     toast('开始从 OneDrive 下载到本地');
     pollDownload(gid);
   } catch (err) { toast(`下载失败：${err.message}`); }
@@ -711,7 +712,7 @@ async function odVerify() {
       method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}',
     });
     if (res.task) updateTaskBar(res.task);
-    $('#taskbar').classList.remove('hidden');
+    $('#task-panel').classList.remove('hidden');
     toast('开始核对远端文件');
     pollTask();
   } catch (err) { toast(`核对失败：${err.message}`); }
@@ -1105,8 +1106,9 @@ on('#archive-confirm', 'click', async () => {
     });
     $('#archive-modal').classList.add('hidden');
     closeModal();
+    if (batchMode) exitBatchMode();  // 批量动作执行完，退出批量选择模式
     if (res.task) updateTaskBar(res.task);
-    $('#taskbar').classList.remove('hidden'); pollTask();
+    $('#task-panel').classList.remove('hidden'); pollTask();
     toast(archiveSelected.method === 'archive' ? '归档转存已提交（会消耗点数）' : `已提交 ${res.count || 1} 个转存`);
   } catch (err) { toast(`提交失败：${err.message}`); }
   finally { btn.disabled = false; }
@@ -1177,11 +1179,11 @@ on('#viewer-stage', 'click', (e) => {
   else if (rel > 0.68) viewerGo(1);
   // 中间 36% 不翻页（留给放大查看）
 });
-on('#task-toggle', 'click', () => {
+on('#task-panel-main', 'click', (e) => {
+  // 点 X 是取消任务，不触发展开
+  if (e.target.closest('#task-dismiss')) return;
   const detail = $('#task-detail');
-  const hidden = detail.classList.toggle('hidden');
-  $('#task-toggle').textContent = hidden ? '⌄' : '⌃';
-  $('#task-toggle').title = hidden ? '展开详情' : '收起详情';
+  detail.classList.toggle('collapsed');
 });
 on('#queue-clear', 'click', async () => {
   try { const r = await api('/api/task/queue/clear', {method:'POST', body:'{}'}); toast(`已清空 ${r.cleared} 个排队任务`); }
@@ -1192,7 +1194,7 @@ on('#task-dismiss', 'click', async () => {
     await api('/api/task/cancel', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
     toast('已发送取消请求，任务将在当前步骤后停止');
   } catch (err) { toast(`取消失败：${err.message}`); }
-  $('#taskbar').classList.add('hidden');
+  $('#task-panel').classList.add('hidden');
 });
 async function odOpen() {
   const gid = $('#btn-od-open').dataset.gid;
@@ -1255,5 +1257,5 @@ api('/api/auth/status').then(s => {
 autoFetchEhQuota();
 if (ehQuotaTimer) clearInterval(ehQuotaTimer);
 ehQuotaTimer = setInterval(autoFetchEhQuota, 10 * 60 * 1000);
-api('/api/task').then((t) => { if (t.running) { $('#taskbar').classList.remove('hidden'); updateTaskBar(t); pollTask(); } }).catch(() => {});
+api('/api/task').then((t) => { if (t.running) { $('#task-panel').classList.remove('hidden'); updateTaskBar(t); pollTask(); } }).catch(() => {});
 loadFavcats();

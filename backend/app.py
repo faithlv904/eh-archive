@@ -1726,14 +1726,15 @@ class Handler(BaseHTTPRequestHandler):
                 gids = []
                 for gid in specified:
                     meta = store.load_meta(DATA_ROOT, gid)
-                    if not meta or (meta.get("onedrive") or {}).get("state") == "done":
+                    st = (meta.get("onedrive") or {}).get("state") if meta else None
+                    if not meta or st in ("done", "uploading"):
                         continue
                     gids.append(gid)
             else:
                 gids = []
                 for item in store.list_all(DATA_ROOT):
                     od = item.get("onedrive") or {}
-                    if od.get("state") == "done":
+                    if od.get("state") in ("done", "uploading"):
                         continue
                     if only_failed and od.get("state") != "failed":
                         continue
@@ -1755,8 +1756,11 @@ class Handler(BaseHTTPRequestHandler):
             gid = path.split("/")[-1]
             if not gid.isdigit():
                 return self._send(400, {"error": f"非法 gid: {gid[:40]}"})
-            if not store.load_meta(DATA_ROOT, gid):
+            meta = store.load_meta(DATA_ROOT, gid)
+            if not meta:
                 return self._send(404, {"error": "画廊不存在"})
+            if (meta.get("onedrive") or {}).get("state") == "uploading":
+                return self._send(409, {"error": "该画廊正在转存中，请勿重复提交"})
             status_result = onedrive.status()
             if not status_result.get("connected"):
                 return self._send(400, {"error": "请先授权 OneDrive"})

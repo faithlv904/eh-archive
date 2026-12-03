@@ -39,39 +39,39 @@
       <span>退出</span>
     </button>
     <button id="btn-sync" class="btn btn-primary" title="① 第一步：访问 EH 站点抓取收藏夹列表、封面和元数据（不下载原图、不上传 OneDrive）">
-      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/></svg>
       <span>① 抓取收藏夹</span>
     </button>
   </nav>
 </header>
 
-<div id="taskbar" class="taskbar hidden">
-  <div class="task-spinner"></div>
-  <div class="task-info">
-    <div style="display:flex;gap:10px;align-items:center">
-      <span id="task-stage" class="task-stage"></span>
-      <span id="task-message">准备中…</span>
+<div id="task-panel" class="task-panel hidden">
+  <div id="task-panel-main" class="task-panel-main">
+    <div class="task-spinner"></div>
+    <div class="task-info">
+      <div style="display:flex;gap:10px;align-items:center">
+        <span id="task-stage" class="task-stage"></span>
+        <span id="task-message">准备中…</span>
+      </div>
+      <div class="task-progress"><div id="task-bar" class="task-bar"></div></div>
     </div>
-    <div class="task-progress"><div id="task-bar" class="task-bar"></div></div>
+    <span id="task-count" class="task-count"></span>
+    <span id="task-pct" class="task-count" style="font-weight:600;color:var(--accent)"></span>
+    <button id="task-dismiss" class="icon-btn" title="取消当前任务">×</button>
   </div>
-  <span id="task-count" class="task-count"></span>
-  <span id="task-pct" class="task-count" style="font-weight:600;color:var(--accent)"></span>
-  <button id="task-toggle" class="icon-btn" title="展开详情">⌄</button>
-  <button id="task-dismiss" class="icon-btn" title="取消当前任务">×</button>
-</div>
-<div id="task-detail" class="task-detail hidden">
-  <div class="task-detail-meta">
-    <span id="task-method" class="task-detail-method"></span>
-    <span id="task-elapsed" class="muted"></span>
+  <div id="task-detail" class="task-detail collapsed">
+    <div class="task-detail-meta">
+      <span id="task-method" class="task-detail-method"></span>
+      <span id="task-elapsed" class="muted"></span>
+    </div>
+    <div id="task-tracks"></div>
   </div>
-  <div id="task-tracks"></div>
-</div>
-<div id="queuebar" class="queuebar hidden">
-  <div class="queue-head">
-    <span>任务队列 <span id="queue-count" class="muted"></span></span>
-    <button id="queue-clear" class="btn btn-small">清空队列</button>
+  <div id="queuebar" class="queuebar">
+    <div class="queue-head">
+      <span>任务队列 <span id="queue-count" class="muted"></span></span>
+      <button id="queue-clear" class="btn btn-small">清空队列</button>
+    </div>
+    <div id="queue-list"></div>
   </div>
-  <div id="queue-list"></div>
 </div>
 
 <main>
