@@ -195,6 +195,97 @@ def fetch_page_image(site, gid, token, page, cookie_str, quality="standard"):
     return data, ct
 
 
+def download_archive_file(url, dest, cookie_str, referer, progress=None, timeout=300):
+    """下载归档 zip 到本地文件（URL 来自 archive_request）"""
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": probe.UA, "Cookie": cookie_str, "Referer": referer},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        total = int(resp.headers.get("Content-Length", 0))
+        done = 0
+        with open(dest, "wb") as f:
+            while True:
+                chunk = resp.read(1024 * 256)
+                if not chunk:
+                    break
+                f.write(chunk)
+                done += len(chunk)
+                if progress and total:
+                    progress(done, total)
+    return dest
+
+
+def archive_info(site, gid, token, cookie_str):
+    """查询 EH 归档下载的价格和大小（不扣费）。
+    返回 {available, original:{gp,size}, resampled:{gp,size}, credits, error}
+    """
+    import re
+    url = f"{site['host']}/archiver.php?gid={gid}&token={token}"
+    try:
+        _, html = probe.http_get(url, cookie_str, site["host"])
+    except Exception as exc:
+        return {"available": False, "error": str(exc)}
+    # 归档区块：float:left = 原图，float:right = 1280x 重采样；大小在区块末尾
+    costs = re.findall(r'Download Cost:.*?<strong>([\d,]+)\s*GP', html, re.I)
+    sizes = re.findall(r'Estimated Size:.*?<strong>([\d.,]+)\s*MiB', html, re.I)
+    def make(i):
+        if i >= len(costs):
+            return None
+        return {"gp": int(costs[i].replace(",", "")),
+                "size_mib": float(sizes[i]) if i < len(sizes) else 0}
+    # 按 dltype 出现顺序对应 org/res
+    org_idx = html.find('name="dltype" value="org"')
+    res_idx = html.find('name="dltype" value="res"')
+    def parse_block(dltype):
+        idx = org_idx if dltype == "org" else res_idx
+        if idx < 0:
+            return None
+        return make(0) if dltype == "org" else make(1)
+    return {
+        "available": True,
+        "original": parse_block("org"),
+        "resampled": parse_block("res"),
+        "url": url,
+    }
+
+
+def archive_request(site, gid, token, cookie_str, dltype="res"):
+    """确认并请求归档下载（**会扣费/Credits**！调用前必须用户确认）。
+    返回 (下载链接, 说明)；EH 扣费后页面给出 zip 下载链接。
+    """
+    import urllib.parse
+    import re
+    url = f"{site['host']}/archiver.php?gid={gid}&token={token}"
+    label = "Download Original Archive" if dltype == "org" else "Download Resample Archive"
+    # EH 流程：POST dlcheck=... 即确认扣费，页面刷新出下载链接
+    data = urllib.parse.urlencode({"dltype": dltype, "dlcheck": label}).encode()
+    req = urllib.request.Request(
+        url, data=data,
+        headers={"User-Agent": probe.UA, "Cookie": cookie_str,
+                 "Referer": url, "Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        html = resp.read().decode("utf-8", errors="replace")
+    # 找下载链接：常见 archiver.php?...&dl=... 或 download.php / hath.network
+    for pat in (
+        r'href="(https?://[^"]*(?:archiver\.php|download\.php)[^"]*dl=[^"]*)"',
+        r'href="(https?://[^"]+\.zip[^"]*)"',
+        r'(https?://[^"\']*(?:hath\.network|ehgt\.org)[^"\']*\.zip[^"\']*)',
+    ):
+        m = re.search(pat, html, re.I)
+        if m:
+            return m.group(1).replace("&amp;", "&"), "已获取归档下载链接"
+    # 检查是否有错误提示（如 GP 不足）
+    low = html.lower()
+    if "insufficient" in low or "not enough" in low:
+        raise RuntimeError("GP/Credits 不足，无法下载归档")
+    if "archive download" in low and "cost" in low:
+        raise RuntimeError("归档未确认扣费，请重试")
+    raise RuntimeError("未能解析归档下载链接（EH 页面结构可能变化）")
+
+
 def get_all_pages(site, gid, token, cookie_str, progress=None):
     """抓取画廊全部图片页（EH 每页只显示 20 个缩略图，需翻页）"""
     import re

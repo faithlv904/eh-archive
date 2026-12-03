@@ -331,6 +331,7 @@ function openModal(gid) {
   $('#btn-download-local').dataset.gid = g.gid;
   $('#btn-od-upload-one').dataset.gid = g.gid;
   $('#btn-view-online').dataset.gid = g.gid;
+  $('#btn-archive').dataset.gid = g.gid;
   $('#btn-delete-gallery').dataset.gid = g.gid;
   $('#btn-delete-gallery').dataset.remote = odState === 'done' ? '1' : '';
   $('#btn-delete-gallery').textContent = odState === 'done' ? '取消收藏（含云端文件）' : '取消收藏';
@@ -1023,6 +1024,45 @@ function viewerGo(delta) {
   viewerState.page = p;
   loadViewerPage();
 }
+let archiveSelected = { gid: null, dltype: 'res' };
+async function openArchiveModal() {
+  const gid = $('#btn-archive').dataset.gid;
+  if (!gid) return;
+  archiveSelected = { gid, dltype: 'res' };
+  $('#archive-info').textContent = '查询归档价格中…';
+  $('#archive-modal').classList.remove('hidden');
+  try {
+    const info = await api(`/api/archive/info/${gid}`);
+    if (!info.available) { $('#archive-info').textContent = info.error || '无法获取归档信息'; return; }
+    const fmt = (o, label) => o
+      ? `<label style="display:flex;gap:10px;align-items:center;padding:8px 0;cursor:pointer">
+           <input type="radio" name="arc-type" value="${label === '原图归档' ? 'org' : 'res'}" ${label === '1280x 归档' ? 'checked' : ''}>
+           <span>${label}：${o.size_mib} MiB · <b>${o.gp.toLocaleString()} GP</b></span></label>`
+      : '';
+    $('#archive-info').innerHTML =
+      fmt(info.original, '原图归档') + fmt(info.resampled, '1280x 归档') +
+      '<p class="hint" style="margin-top:8px">1280x 更省点数，日常看足够；原图画质最好但贵约 2.5 倍。</p>';
+    $$('input[name="arc-type"]').forEach(r => {
+      r.onchange = () => { archiveSelected.dltype = r.value; };
+    });
+  } catch (err) { $('#archive-info').textContent = `查询失败：${err.message}`; }
+}
+on('#archive-confirm', 'click', async () => {
+  const btn = $('#archive-confirm');
+  btn.disabled = true;
+  try {
+    const res = await api('/api/archive/download', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ gid: archiveSelected.gid, dltype: archiveSelected.dltype }),
+    });
+    $('#archive-modal').classList.add('hidden');
+    if (res.task) updateTaskBar(res.task);
+    $('#taskbar').classList.remove('hidden'); pollTask();
+    toast('归档下载已提交（会消耗点数）');
+  } catch (err) { toast(`提交失败：${err.message}`); }
+  finally { btn.disabled = false; }
+});
+on('#btn-archive', 'click', openArchiveModal);
 on('#btn-view-online', 'click', () => {
   const g = state.all.find(x => x.gid === $('#btn-view-online').dataset.gid);
   if (!g) return;

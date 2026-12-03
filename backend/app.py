@@ -657,8 +657,67 @@ def run_upload_with_sync(gids):
     run_upload(gids)
 
 
+def run_archive_upload(gid, dltype):
+    """归档下载转存：EH 归档 zip → OneDrive（会消耗 GP/Credits）"""
+    try:
+        cfg = load_cfg()
+        meta = store.load_meta(DATA_ROOT, gid) or {}
+        site_key = meta.get("source_site", "e")
+        sc = (cfg.get("sites") or {}).get(site_key) or {}
+        site = dict(eh_client.SITE_PRESETS.get(site_key, eh_client.SITE_PRESETS["e"]))
+        site["key"] = site_key
+        site["cookies"] = sc.get("cookies") or {}
+        cookie_str = eh_client.cookie_header(sc.get("cookies") or {})
+
+        task_set(message=f"{gid} 请求归档（会扣 GP）…", stage="请求归档", percent=5)
+        dl_url, msg = eh_client.archive_request(site, gid, meta.get("token", ""), cookie_str, dltype)
+        task_set(message=f"{gid} 下载归档 zip…", stage="下载归档", percent=25)
+
+        archive = store.archive_path(DATA_ROOT, gid)
+        def dl_progress(done, total):
+            pct = int(done * 100 / total) if total else 0
+            task_set(message=f"{gid} 下载归档 {pct}%", stage="下载归档",
+                     percent=25 + int(pct * 0.5))
+        eh_client.download_archive_file(dl_url, archive, cookie_str,
+                                         site["host"], progress=dl_progress)
+
+        remote_folder = (cfg.get("onedrive") or {}).get("folder", "EH Archive")
+        filename = f"{gid}_{meta.get('title', 'gallery')[:60]}.zip".replace("/", "_").replace("\\\\", "_")
+        def up_progress(done, total):
+            pct = int(done * 100 / total) if total else 0
+            task_set(message=f"{gid} 上传归档 {pct}%", stage="上传 OneDrive",
+                     percent=75 + int(pct * 0.25))
+        onedrive.upload_file(str(archive), remote_folder, filename, progress=up_progress)
+        archive.unlink(missing_ok=True)
+        store.set_od_state(DATA_ROOT, gid, "done", remote_path=f"{remote_folder}/{filename}")
+        sync_history.add("upload", count=1, gids=[gid],
+                         detail=f"归档下载转存 {gid}（{dltype}，消耗 GP）")
+        task_set(running=False, message=f"归档转存完成：{gid}", count=1, total=1,
+                 stage="完成", percent=100, started_at=None)
+    except Exception as exc:
+        try:
+            store.archive_path(DATA_ROOT, gid).unlink(missing_ok=True)
+        except Exception:
+            pass
+        task_set(running=False, error=str(exc), message=f"归档转存失败: {exc}")
+
+
+def _gids_label(gids, action="转存"):
+    """生成带具体内容的任务标签：转存 3 个（4002179 标题…、4103877…）"""
+    if not gids:
+        return f"{action} 0 个"
+    sample = []
+    for gid in gids[:2]:
+        meta = store.load_meta(DATA_ROOT, gid) or {}
+        title = (meta.get("title") or meta.get("title_jpn") or "").strip()
+        title = title[:18] + ("…" if len(title) > 18 else "")
+        sample.append(f"{gid} {title}".strip())
+    suffix = f" 等{len(gids)}个" if len(gids) > 2 else ""
+    return f"{action} {len(gids)} 个（" + "、".join(sample) + suffix + "）"
+
+
 def start_upload(gids):
-    return start_task("upload", lambda: run_upload_with_sync(gids), f"转存 {len(gids)} 个画廊")
+    return start_task("upload", lambda: run_upload_with_sync(gids), _gids_label(gids, "转存"))
 
 
 def run_download_local(gid):
@@ -1008,6 +1067,27 @@ class Handler(BaseHTTPRequestHandler):
                         "scheduled": "定时", "skip": "跳过",
                     }.get(r["trigger"], r["trigger"])
             return self._send(200, records)
+
+        if path.startswith("/api/archive/info/"):
+            gid = path.split("/")[-1]
+            if not gid.isdigit():
+                return self._send(400, {"error": "非法 gid"})
+            meta = store.load_meta(DATA_ROOT, gid)
+            if not meta:
+                return self._send(404, {"error": "画廊不存在"})
+            cfg = load_cfg()
+            eh_client.install_proxy(cfg.get("proxy", ""))
+            site_key = meta.get("source_site", "e")
+            sc = (cfg.get("sites") or {}).get(site_key) or {}
+            site = dict(eh_client.SITE_PRESETS.get(site_key, eh_client.SITE_PRESETS["e"]))
+            site["key"] = site_key
+            site["cookies"] = sc.get("cookies") or {}
+            try:
+                info = eh_client.archive_info(site, gid, meta.get("token", ""),
+                                              eh_client.cookie_header(sc.get("cookies") or {}))
+                return self._send(200, info)
+            except Exception as exc:
+                return self._send(502, {"error": f"查询归档信息失败: {exc}"})
 
         if path == "/api/task":
             snap = task_snapshot()
@@ -1394,11 +1474,23 @@ class Handler(BaseHTTPRequestHandler):
             save_cfg(cfg)
             return self._send(200, {"ok": True, "site": site})
 
+        if path == "/api/archive/download":
+            """归档下载转存（会消耗 GP/Credits，前端必须二次确认）"""
+            gid = str(body.get("gid", "")).strip()
+            dltype = body.get("dltype", "res")
+            if not gid.isdigit() or dltype not in ("org", "res"):
+                return self._send(400, {"error": "参数无效"})
+            if not store.load_meta(DATA_ROOT, gid):
+                return self._send(404, {"error": "画廊不存在"})
+            ok, snap = start_task("archive", lambda: run_archive_upload(gid, dltype),
+                                  f"归档转存 {gid}（{'原图' if dltype == 'org' else '1280x'}·消耗GP）")
+            return self._send(200, {"ok": True, "task": snap})
+
         if path == "/api/batch/download":
             gids = [str(g).strip() for g in (body.get("gids") or []) if str(g).isdigit()]
             if not gids:
                 return self._send(400, {"error": "没有选中画廊"})
-            ok, snap = start_task("batch_download", lambda: run_download_batch(gids), f"批量下载 {len(gids)} 个")
+            ok, snap = start_task("batch_download", lambda: run_download_batch(gids), _gids_label(gids, "批量下载"))
             if not ok:
                 return self._send(409, {"error": "已有任务在运行", "task": snap})
             return self._send(200, {"ok": True, "count": len(gids), "task": snap})
@@ -1408,7 +1500,7 @@ class Handler(BaseHTTPRequestHandler):
             delete_remote = bool(body.get("delete_remote", True))
             if not gids:
                 return self._send(400, {"error": "没有选中画廊"})
-            ok, snap = start_task("batch_delete", lambda: run_delete_batch(gids, delete_remote), f"批量取消收藏 {len(gids)} 个")
+            ok, snap = start_task("batch_delete", lambda: run_delete_batch(gids, delete_remote), _gids_label(gids, "批量取消收藏"))
             if not ok:
                 return self._send(409, {"error": "已有任务在运行", "task": snap})
             return self._send(200, {"ok": True, "count": len(gids), "task": snap})
@@ -1615,7 +1707,7 @@ class Handler(BaseHTTPRequestHandler):
             od = meta.get("onedrive") or {}
             if od.get("state") != "done" or not od.get("remote_path"):
                 return self._send(400, {"error": "该画廊尚未转存到 OneDrive"})
-            ok, snap = start_task("download_local", lambda: run_download_local(gid), f"下载 {gid}")
+            ok, snap = start_task("download_local", lambda: run_download_local(gid), _gids_label([gid], "下载"))
             if not ok:
                 return self._send(409, {"error": "已有任务在运行", "task": snap})
             return self._send(200, {"ok": True, "task": snap})
