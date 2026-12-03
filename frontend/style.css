@@ -176,6 +176,8 @@ main { position: relative; z-index: 1; padding: 0 32px 60px; max-width: 1600px; 
   box-shadow: 0 14px 36px rgba(0,0,0,.5), 0 0 0 1px var(--accent-glow);
 }
 .card-media { position: relative; aspect-ratio: 3 / 4; overflow: hidden; background: var(--surface-2); }
+/* 禁止 iOS 长按封面弹出「存储图片」系统菜单 */
+.card-media img, .card-media, .modal-cover { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .card-cover {
   width: 100%; height: 100%; object-fit: cover; display: block;
   transition: transform .4s cubic-bezier(.2,.8,.2,1);

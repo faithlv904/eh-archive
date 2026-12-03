@@ -222,25 +222,7 @@ function render() {
     </article>`;
   }).join('');
   $$('.card').forEach((card) => {
-    let pressTimer = null, longPressed = false, startX = 0, startY = 0;
-    card.addEventListener('pointerdown', (e) => {
-      if (e.pointerType === 'mouse' && e.button !== 0) return;
-      startX = e.clientX; startY = e.clientY; longPressed = false;
-      pressTimer = setTimeout(() => {
-        longPressed = true;
-        if (!batchMode) enterBatchMode();
-        toggleBatchSelect(card.dataset.gid, card);
-      }, 500);
-    });
-    card.addEventListener('pointermove', (e) => {
-      if (Math.abs(e.clientX - startX) > 10 || Math.abs(e.clientY - startY) > 10) {
-        clearTimeout(pressTimer);  // 移动了，取消长按
-      }
-    }, {passive:true});
-    card.addEventListener('pointerup', () => clearTimeout(pressTimer));
-    card.addEventListener('pointercancel', () => clearTimeout(pressTimer));
     card.onclick = () => {
-      if (longPressed) { longPressed = false; return; }  // 长按触发的 click 忽略
       if (batchMode) toggleBatchSelect(card.dataset.gid, card);
       else openModal(card.dataset.gid);
     };
