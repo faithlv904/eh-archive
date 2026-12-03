@@ -621,3 +621,5 @@ details.advanced[open] summary:before { content: '▾ '; }
 .tune-group { margin: 12px 0; padding: 10px 12px; background: var(--bg-2); border: 1px solid var(--border); border-radius: 8px; }
 .tune-title { font-size: 11px; font-weight: 600; color: var(--accent); margin-bottom: 8px; letter-spacing: .02em; }
 .tune-group .hint { margin-bottom: 0; }
+/* 诊断弹窗：重新检测按钮避开右上角关闭按钮 */
+.diag-head #diag-rerun { margin-right: 40px; }

@@ -119,9 +119,18 @@ def check_eh(cfg):
                 count = len(eh_client.probe.parse_favorites(html))
                 items.append(_item(f"EH {preset['label']} 连通", "ok", f"登录正常，本页 {count} 个画廊"))
             else:
-                status = "error" if "banned" in diag.lower() or "封禁" in diag else "warn"
-                items.append(_item(f"EH {preset['label']} 连通", status, diag,
-                                   "IP 被封需换出口 IP；Cookie 失效需重新填写" ))
+                # 区分 IP 限流 vs Cookie 失效，给对应建议（不再混为一谈）
+                dl = diag.lower()
+                ip_block = any(k in dl for k in ("banned", "quota", "限流", "封禁", "sad panda"))
+                cookie_bad = any(k in dl for k in ("未登录", "登录失效", "cookie", "login"))
+                status = "error" if ip_block else "warn"
+                if ip_block:
+                    fix = "IP 被限流/封禁：暂停 EH 请求等几小时，或换出口 IP（设置→代理）"
+                elif cookie_bad:
+                    fix = "Cookie 失效：去设置页重新填写该站 Cookie"
+                else:
+                    fix = "检查 Cookie 与网络；可点额度详情看具体错误"
+                items.append(_item(f"EH {preset['label']} 连通", status, diag, fix))
         except Exception as exc:
             items.append(_item(f"EH {preset['label']} 连通", "error", str(exc)[:150],
                                "检查网络/代理/Cookie"))

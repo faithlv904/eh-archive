@@ -810,6 +810,8 @@ async function autoFetchEhQuota(force = false) {
     ehAccountCache = d;
     const lim = d.limits || {};
     const bal = d.balance || {};
+    text.style.color = '';  // 重置上次可能设置的告警色
+    text.title = '';
     if (lim.mode === 'account' && lim.used != null && lim.limit != null) {
       const pct = Math.min(100, Math.round(lim.used * 100 / lim.limit));
       text.textContent = `${lim.used.toLocaleString()} / ${lim.limit.toLocaleString()}（剩 ${(lim.limit - lim.used).toLocaleString()}）`;
@@ -824,7 +826,29 @@ async function autoFetchEhQuota(force = false) {
       text.style.color = restricted ? 'var(--danger)' : 'var(--success)';
       $('#eh-quota-mini').style.display = 'none';
     } else {
-      text.textContent = '无法获取额度';
+      // 显示具体失败原因：区分封IP/Cookie失效/网络问题
+      const errs = d.errors || [];
+      const homeErr = errs.find(e => e.startsWith('home.php')) || errs[0];
+      if (homeErr) {
+        const m = homeErr.match(/HTTP\s+(\d+)/);
+        const code = m ? m[1] : '';
+        if (code === '429' || code === '403') {
+          text.textContent = `EH 拒绝访问 (HTTP ${code})`;
+          text.style.color = 'var(--danger)';
+          text.title = '可能 IP 被限流/封禁：暂停请求或换出口 IP；点「详情」查看';
+        } else if (/timed out|timeout|refused|unreachable|网络/i.test(homeErr)) {
+          text.textContent = 'EH 连接失败';
+          text.style.color = 'var(--warning)';
+          text.title = homeErr;
+        } else {
+          text.textContent = '额度获取失败';
+          text.style.color = 'var(--warning)';
+          text.title = homeErr;
+        }
+      } else {
+        text.textContent = '无法获取额度';
+        text.title = 'EH 首页未返回可识别的额度信息，可能 Cookie 失效或页面改版';
+      }
     }
     if (bal.gp != null) text.title = `GP ${bal.gp.toLocaleString()} · Credits ${(bal.credits||0).toLocaleString()} · Hath ${(bal.hath||0).toLocaleString()}`;
   } catch (err) {
