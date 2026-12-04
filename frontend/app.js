@@ -718,6 +718,8 @@ let folderPath = '';
 async function browseFolders(path) {
   folderPath = path || '';
   $('#folder-current').textContent = '/' + folderPath;
+  // 同步输入框：当前浏览到哪，保存文件夹就是哪（多级路径不会丢）
+  $('#cfg-od-folder').value = folderPath;
   const list = $('#folder-list');
   list.innerHTML = '<div class="folder-empty">加载中…</div>';
   try {
@@ -730,12 +732,9 @@ async function browseFolders(path) {
       `<div class="folder-item" data-path="${escapeHtml(f.path)}">▸ ${escapeHtml(f.name)}</div>`
     ).join('');
     $$('.folder-item').forEach(el => {
-      el.onclick = () => {
-        $$('.folder-item').forEach(x => x.classList.remove('selected'));
-        el.classList.add('selected');
-        $('#cfg-od-folder').value = el.dataset.path;
-      };
-      el.ondblclick = () => browseFolders(el.dataset.path);
+      // 单击即进入目录：browseFolders 会同步 folderPath + 输入框 + 列表，
+      // 避免「选中子目录但当前目录没变」导致点「选择当前目录」时被旧路径覆盖成单级
+      el.onclick = () => browseFolders(el.dataset.path);
     });
   } catch (err) {
     list.innerHTML = `<div class="folder-empty">加载失败：${escapeHtml(err.message)}</div>`;
@@ -1321,7 +1320,8 @@ on('#btn-od-open', 'click', odOpen);
 on('#btn-browse-folders', 'click', () => {
   const box = $('#folder-browser');
   box.classList.toggle('hidden');
-  if (!box.classList.contains('hidden')) browseFolders('');
+  // 从输入框当前路径打开（保留用户已选的多级路径）
+  if (!box.classList.contains('hidden')) browseFolders($('#cfg-od-folder').value.trim());
 });
 on('#folder-up', 'click', () => {
   const parent = folderPath.includes('/') ? folderPath.substring(0, folderPath.lastIndexOf('/')) : '';

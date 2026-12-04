@@ -466,7 +466,14 @@ def run_sync():
             except Exception as exc:
                 print(f"[同步] 分类解析失败（不影响画廊抓取）: {exc}")
 
-            items = eh_client.fetch_all_favorites(site, cookie_str, opts, progress=progress)
+            # 单站失败不中断整个同步：里站失败时表站继续（里站包含表站，
+            # 但里站不可用时至少保住表站数据）
+            try:
+                items = eh_client.fetch_all_favorites(site, cookie_str, opts, progress=progress)
+            except Exception as exc:
+                print(f"[同步] {site['label']} 抓取失败，跳过该站：{exc}")
+                task_set(message=f"{site['label']} 抓取失败，尝试其他站", stage="站点失败")
+                continue
             for it in items:
                 if it["gid"] not in seen:
                     it["site"] = site["key"]
@@ -570,13 +577,60 @@ OD_STATES = {}  # OAuth state 防 CSRF，进程内短期保存
 SYNC_AUTO_FLAG = {"trigger": None}  # 标记同步触发方式：manual/auto/scheduled/skip（模块级，跨线程可读）
 
 
+def remote_year_folder(base, posted):
+    """按画廊发布日期算年份子目录：base/YYYY。
+    posted 是 Unix 时间戳（字符串或数字）；无效时返回 base（不分类）。"""
+    try:
+        ts = float(posted)
+        if ts <= 0:
+            return base
+        import datetime
+        year = datetime.datetime.fromtimestamp(ts).year
+        if 1990 <= year <= 2100:
+            return f"{base.rstrip('/')}/{year}"
+    except (ValueError, TypeError, OSError, OverflowError):
+        pass
+    return base
+
+
+def list_remote_files_recursive(base):
+    """列出 base 根目录 + 其下年份子目录的所有文件（兼容旧的根目录文件）。
+    返回文件列表，每项含 name/size/path。"""
+    import datetime
+    files = []
+    seen_dirs = set()
+    # 根目录（旧文件在根，没有年份分类）
+    try:
+        files.extend(onedrive.list_files(base).get("files", []))
+        seen_dirs.add(base.strip("/"))
+    except Exception:
+        pass
+    # 年份子目录：扫描 base 下的一级文件夹，只认 4 位年份名
+    try:
+        folders = onedrive.list_folders(base).get("folders", [])
+        for f in folders:
+            name = f.get("name", "")
+            if re.fullmatch(r"(19|20)\d{2}", name):
+                sub = f"{base.rstrip('/')}/{name}"
+                if sub.strip("/") in seen_dirs:
+                    continue
+                seen_dirs.add(sub.strip("/"))
+                try:
+                    files.extend(onedrive.list_files(sub).get("files", []))
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return files
+
+
 def auto_verify_remote(gids, cfg):
-    """转存前自动核对：扫描 OneDrive 已有文件，匹配 gid 标为 done，避免重复下载。
+    """转存前自动核对：扫描 OneDrive 已有文件（含年份子目录），匹配 gid 标为 done。
     返回 (已存在数量, 剩余待转存 gid 列表)
     """
     remote_folder = (cfg.get("onedrive") or {}).get("folder", "EH Archive")
     try:
-        remote_files = onedrive.list_files(remote_folder).get("files", [])
+        remote_files = list_remote_files_recursive(remote_folder)
     except Exception as exc:
         print(f"[转存前核对] 扫描失败（跳过，按原计划转存）: {exc}")
         return 0, list(gids)
@@ -780,10 +834,12 @@ def run_upload(gids, method="pages", dltype="res"):
                                  percent=int((done_counter["n"] * 100 + pct) / total) if total else pct)
                     task_set(message=f"上传 {gid}", stage="上传 OneDrive",
                              count=done_counter["n"], total=total)
-                    onedrive.upload_file(str(path), remote_folder, filename, progress=up_progress,
+                    # 按年份分文件夹：base/YYYY/filename（旧文件仍在 base 根，兼容）
+                    year_folder = remote_year_folder(remote_folder, meta.get("posted"))
+                    onedrive.upload_file(str(path), year_folder, filename, progress=up_progress,
                                          io_guard=io_guard)
                     path.unlink(missing_ok=True)
-                    store.set_od_state(DATA_ROOT, gid, "done", remote_path=f"{remote_folder}/{filename}")
+                    store.set_od_state(DATA_ROOT, gid, "done", remote_path=f"{year_folder}/{filename}")
                     track_set("upload", stage="已完成", percent=100)
                     done_counter["n"] += 1
                 except Exception as exc:
@@ -1021,7 +1077,7 @@ def run_verify():
         # ---- 反向对齐：扫描远端文件，按文件名里的 gid 匹配本地 ----
         aligned, scanned = 0, 0
         try:
-            remote_files = onedrive.list_files(remote_folder).get("files", [])
+            remote_files = list_remote_files_recursive(remote_folder)
             scanned = len(remote_files)
             local_items = {i["gid"]: i for i in store.list_all(DATA_ROOT)}
             for rf in remote_files:

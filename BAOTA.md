@@ -415,3 +415,10 @@ body: favcat=favdel&favnote=&apply=Apply+Changes&update=1
 需 meta 里的 token 和 source_site 选站点。
 **EH取消失败则保留本地**（否则假取消、同步后又回来），返回明确错误。
 批量取消同理，EH失败项跳过并计入失败数。
+
+## 文件夹多级保存/年份分组/里站优先容错/已下架角标
+
+1. **文件夹多级保存 bug**：单击子文件夹只设输入框不更新 folderPath，点"选择当前目录"时用旧路径覆盖→多级变单级。修复：单击即进入目录(browseFolders同步folderPath+输入框+列表)；打开浏览器从输入框当前路径进入；空路径不覆盖。
+2. **里站优先容错**：run_sync 已按 ex 优先排序+seen去重(里站成功时表站同gid不重复)。但里站抓取抛异常会导致整个同步失败、表站补不上。修复：单站失败 try/except 跳过继续下一站。
+3. **已下架角标黑底**：od-gone 背景 rgba(...,.16) 太透明叠在封面上看着像黑底。改成实心橙底+深色字。
+4. **OneDrive 按年份分文件夹**：上传时 remote_year_folder(base, posted) 算出 base/YYYY（posted是Unix时间戳）；新增 list_remote_files_recursive 扫根目录+年份子目录(跳过非年份名)，用于转存前核对和verify反向对齐(否则年份分组后会误判missing)；正向检查用记录的完整remote_path自动兼容旧文件。设置页加说明。
