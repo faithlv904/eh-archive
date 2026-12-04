@@ -951,10 +951,30 @@ def run_download_batch(gids):
         task_set(running=False, error=str(exc), message=f"批量下载失败: {exc}")
 
 
+def remove_eh_favorite(gid, meta, cfg):
+    """从 EH 网站真正取消收藏（不只是删本地）。
+    返回 (成功?, 说明)。EH 失败时不应删本地，否则同步后收藏又回来。"""
+    token = meta.get("token") or ""
+    site_key = meta.get("source_site", "e")
+    if not token:
+        return False, "缺少画廊 token，无法取消 EH 收藏"
+    sites = probe_load_sites(cfg)
+    site_map = {s["key"]: s for s in sites}
+    site = site_map.get(site_key) or (sites[0] if sites else None)
+    if not site:
+        return False, "没有可用的 EH 站点配置"
+    eh_client.install_proxy(cfg.get("proxy", ""))
+    cookie_str = eh_client.cookie_header(site["cookies"])
+    ok, detail = eh_client.probe.unfavorite(site, gid, token, cookie_str)
+    return ok, detail
+
+
 def run_delete_batch(gids, delete_remote):
-    """批量取消收藏：删本地数据 + 可选删 OneDrive 文件"""
+    """批量取消收藏：从EH取消收藏 + 删本地数据 + 可选删 OneDrive 文件"""
+    cfg = load_cfg()
     total = len(gids)
     ok_count = 0
+    failed = []
     for idx, gid in enumerate(gids):
         if is_cancelled():
             task_set(running=False, message=f"已取消（完成 {idx}/{total}）", stage="已取消", started_at=None)
@@ -962,20 +982,31 @@ def run_delete_batch(gids, delete_remote):
         task_set(message=f"取消收藏 {gid}（{idx+1}/{total}）", count=idx+1, total=total,
                  stage="取消收藏", percent=int(idx*100/total))
         meta = store.load_meta(DATA_ROOT, gid) or {}
+        # 先真正取消 EH 网站收藏；失败则保留本地（否则同步后又回来）
+        eh_ok, eh_detail = remove_eh_favorite(gid, meta, cfg)
+        if not eh_ok:
+            print(f"[批量删除] {gid} EH 取消收藏失败：{eh_detail}，保留本地")
+            failed.append(f"{gid}: EH取消失败({eh_detail})")
+            continue
         od = meta.get("onedrive") or {}
         if delete_remote and od.get("state") == "done" and od.get("remote_path"):
             try:
                 onedrive.delete_remote(od["remote_path"])
             except Exception as exc:
                 print(f"[批量删除] {gid} 云端删除失败: {exc}")
+                failed.append(f"{gid}: 云端删除失败({exc})")
                 continue  # 云端没删成，保留本地
         store.delete_gallery(DATA_ROOT, gid)
         import shutil
         shutil.rmtree(DATA_ROOT / "_cache" / gid, ignore_errors=True)
         ok_count += 1
     sync_history.add("delete", count=ok_count, gids=gids,
-                     detail=f"批量取消收藏：{ok_count}/{total} 个")
-    task_set(running=False, message=f"批量取消收藏完成：{ok_count}/{total}", count=total,
+                     detail=f"批量取消收藏：{ok_count}/{total} 个" +
+                            (f"（失败：{'; '.join(failed[:5])}）" if failed else ""))
+    msg = f"批量取消收藏完成：{ok_count}/{total}"
+    if failed:
+        msg += f" · {len(failed)} 个失败（EH取消失败会保留本地）"
+    task_set(running=False, message=msg, count=total,
              total=total, stage="完成", percent=100, started_at=None)
 
 
@@ -1755,31 +1786,37 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True, "detail": detail})
 
         if path == "/api/gallery/delete":
-            """取消收藏：删除本地数据 + OneDrive 对应文件（可选）"""
+            """取消收藏：先从 EH 网站移除收藏，再删本地数据 + OneDrive 文件（可选）"""
             gid = str(body.get("gid", "")).strip()
             if not gid.isdigit():
                 return self._send(400, {"error": "非法 gid"})
-            if not store.load_meta(DATA_ROOT, gid):
+            meta = store.load_meta(DATA_ROOT, gid)
+            if not meta:
                 return self._send(404, {"error": "画廊不存在"})
             delete_remote = bool(body.get("delete_remote", True))
             remote_result = None
-            meta = store.load_meta(DATA_ROOT, gid) or {}
+            cfg = load_cfg()
+            # 1) 先真正取消 EH 网站收藏；失败则保留本地（否则同步后又回来）
+            eh_ok, eh_detail = remove_eh_favorite(gid, meta, cfg)
+            if not eh_ok:
+                return self._send(500, {"error": f"EH 取消收藏失败，已保留本地数据：{eh_detail}"})
+            # 2) 删远端（失败则保留本地，避免数据两失）
             od = meta.get("onedrive") or {}
             remote_path = od.get("remote_path", "")
-            # 先删远端（失败则保留本地，避免数据两失）
             if delete_remote and od.get("state") == "done" and remote_path:
                 try:
                     remote_result = onedrive.delete_remote(remote_path)
                 except Exception as exc:
-                    return self._send(500, {"error": f"删除 OneDrive 文件失败，已保留本地数据: {exc}"})
-            # 再删本地（含在线观看缓存）
+                    return self._send(500, {"error": f"EH 已取消收藏，但删除 OneDrive 文件失败，已保留本地数据: {exc}"})
+            # 3) 再删本地（含在线观看缓存）
             store.delete_gallery(DATA_ROOT, gid)
             import shutil
             shutil.rmtree(DATA_ROOT / "_cache" / gid, ignore_errors=True)
             sync_history.add("delete", count=1, gids=[gid],
-                             detail=f"取消收藏 {gid}" + ("（含 OneDrive 文件）" if remote_result else ""))
+                             detail=f"取消收藏 {gid}（EH已移除）" + ("（含 OneDrive 文件）" if remote_result else ""))
             return self._send(200, {"ok": True, "gid": gid,
-                                    "remote_deleted": bool(remote_result)})
+                                    "remote_deleted": bool(remote_result),
+                                    "eh_removed": True})
 
         if path == "/api/config/basic":
             cfg = load_cfg()

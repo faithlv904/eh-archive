@@ -312,7 +312,7 @@ on('#batch-download', 'click', async () => {
   } catch (err) { toast(err.message); }
 });
 on('#batch-delete', 'click', async () => {
-  if (!confirm(`确定取消收藏选中的 ${batchSelected.size} 个画廊吗？\n\n将删除本地数据；已转存的会同时删除 OneDrive 文件。此操作不可恢复。`)) return;
+  if (!confirm(`确定取消收藏选中的 ${batchSelected.size} 个画廊吗？\n\n① 从 EH 网站移除收藏（失败则保留本地，不会假取消）\n② 删除本地数据；已转存的会同时删除 OneDrive 文件\n\n此操作不可恢复。`)) return;
   try {
     const res = await api('/api/batch/delete', {
       method: 'POST', headers: {'Content-Type':'application/json'},
@@ -1079,7 +1079,7 @@ async function deleteGallery() {
       body: JSON.stringify({ gid, delete_remote: hasRemote }),
     });
     closeModal();
-    toast(`已取消收藏 ${gid}${res.remote_deleted ? '（含云端文件）' : ''}`);
+    toast(`已从 EH 移除收藏并删除本地 ${gid}${res.remote_deleted ? '（含云端文件）' : ''}`);
     await loadGalleries();
   } catch (err) { toast(`删除失败：${err.message}`); }
   finally { btn.disabled = false; }

@@ -29,6 +29,7 @@ import sys
 import time
 import urllib.request
 import urllib.error
+import urllib.parse
 from pathlib import Path
 
 UA = (
@@ -180,6 +181,50 @@ def http_post_json(url, payload, cookie_str, referer, timeout=30):
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8", errors="replace"))
+
+
+def http_post_form(url, params, cookie_str, referer, timeout=30):
+    """POST application/x-www-form-urlencoded 表单（EH 收藏操作用），返回响应文本。"""
+    data = urllib.parse.urlencode(params).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={
+            "User-Agent": UA,
+            "Cookie": cookie_str,
+            "Referer": referer,
+            "Origin": referer.rstrip("/"),
+            "Content-Type": "application/x-www-form-urlencoded",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", errors="replace")
+
+
+def unfavorite(site, gid, token, cookie_str):
+    """从 EH 收藏夹移除画廊（真正的取消收藏，不只是删本地）。
+    用 gallerypopups.php 的 favdel 操作（PicaComic 同款，已验证）。
+    返回 (成功?, 说明)。"""
+    host = site["host"]
+    url = f"{host}/gallerypopups.php?gid={gid}&t={token}&act=addfav"
+    params = {
+        "favcat": "favdel",
+        "favnote": "",
+        "apply": "Apply Changes",
+        "update": "1",
+    }
+    try:
+        html = http_post_form(url, params, cookie_str, host + f"/g/{gid}/{token}/")
+        # EH 成功时返回 HTML（以 < 开头），失败/限流时返回空或错误文本
+        if html and html.lstrip().startswith("<") and "sad panda" not in html.lower():
+            return True, "已从 EH 收藏夹移除"
+        kind, detail = classify_access(html, 200, site.get("key", "e"), False, {})
+        return False, f"EH 未确认移除：{detail}"
+    except urllib.error.HTTPError as exc:
+        return False, f"EH 返回 HTTP {exc.code}"
+    except Exception as exc:
+        return False, f"请求失败：{str(exc)[:100]}"
 
 
 GALLERY_RE = re.compile(r"/g/(\d+)/([0-9a-f]+)/", re.I)

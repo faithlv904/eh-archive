@@ -623,3 +623,22 @@ details.advanced[open] summary:before { content: '▾ '; }
 .tune-group .hint { margin-bottom: 0; }
 /* 诊断弹窗：重新检测按钮避开右上角关闭按钮 */
 .diag-head #diag-rerun { margin-right: 40px; }
+/* 顶部抓取按钮：长短标签切换（默认长，手机短） */
+#btn-sync .sync-label-short { display: none; }
+/* top 按钮组不被挤压 */
+.top-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.brand { flex-shrink: 0; }
+.brand-title { white-space: nowrap; }
+@media (max-width: 640px) {
+  /* 手机端：text-btn 只显示图标，避免中文竖排 */
+  .text-btn span { display: none; }
+  .text-btn { padding: 8px; }
+  .text-btn svg { width: 17px; height: 17px; }
+  /* 抓取按钮：显示短文字+图标，避免空胶囊 */
+  #btn-sync .sync-label-full { display: none; }
+  #btn-sync .sync-label-short { display: inline; }
+  #btn-sync { gap: 4px; padding: 8px 10px; }
+  .topbar { gap: 6px; }
+  .brand-title { font-size: 13px; }
+  .brand-mark { width: 32px; height: 32px; }
+}

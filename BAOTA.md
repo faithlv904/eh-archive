@@ -399,3 +399,19 @@ OneDrive 上传会话 400 invalidRequest 的根因：文件名含 `| : * ? < > "
 实现：probe.py 新增 classify_access() + http_get_with_status()（拿状态码和响应头）；
 诊断模块和额度查询都用新分类器；额度弹窗/横幅显示明确分类和对应建议，
 不再笼统显示"无法解析额度信息"。10 个场景验证分类正确。
+
+## 手机端header修复 + 取消收藏真正移除EH收藏
+
+**手机端顶部按钮竖排**：移动端媒体查询有 `.btn span{display:none}`，但 `.text-btn` 不是 `.btn`，
+它的span(诊断/刷新/设置/退出)没被隐藏，topbar挤压导致中文竖排；`#btn-sync` 是 .btn，
+span被隐藏后只剩空紫色胶囊。修复：手机端 `.text-btn span{display:none}` 只留图标；
+给 btn-sync 加图标 + 长短标签切换（手机显示"抓取"短文字）；top按钮组 flex-shrink:0 防挤压。
+
+**取消收藏没真正取消EH收藏**：原 `/api/gallery/delete` 和 run_delete_batch 只删本地+
+OneDrive，从未调用EH API，导致下次同步收藏又回来。
+现在从 EH 网站真正取消收藏（PicaComic同款已验证方式）：
+POST {host}/gallerypopups.php?gid={gid}&t={token}&act=addfav
+body: favcat=favdel&favnote=&apply=Apply+Changes&update=1
+需 meta 里的 token 和 source_site 选站点。
+**EH取消失败则保留本地**（否则假取消、同步后又回来），返回明确错误。
+批量取消同理，EH失败项跳过并计入失败数。
