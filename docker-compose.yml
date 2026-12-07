@@ -14,8 +14,8 @@ services:
       - /path/to/eh-archive/data:/app/data
     environment:
       - TZ=Asia/Shanghai
-      - EH_USER=${EH_USER:-YOUR_USER}            # 首启自动创建账号
-      - EH_PASSWORD=${EH_PASSWORD:-CHANGE_ME} # 首启自动创建密码（至少6位）
+      - EH_USER=${EH_USER:-YOUR_USER}            # 首启自动创建账号，请改成你自己的
+      - EH_PASSWORD=${EH_PASSWORD:-CHANGE_ME}    # 首启自动创建密码（至少6位），请改成你自己的
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/api/auth/status', timeout=3)"]
       interval: 30s

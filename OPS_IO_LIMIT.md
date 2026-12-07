@@ -48,7 +48,7 @@ services:
     environment:
       - TZ=Asia/Shanghai
       - EH_USER=${EH_USER:-YOUR_USER}
-      - EH_PASSWORD=${EH_PASSWORD:-CHANGE_ME}
+      - EH_PASSWORD=${EH_PASSWORD:-<set-a-strong-password>}
     # ↓ 新增：内存限制（运维已做，这里一并列出）
     mem_limit: 128m
 ```
@@ -106,11 +106,11 @@ IOWeight=100
 
 ## 断点续传说明
 
-应用已支持 `.zip.tmp` 断点续传：下载中断（断电/重启/看门狗超时）后，已下载的页保留在 `data/{gid}/archive.zip.tmp`，下次转存会自动跳过已下页、只补剩余部分。
+应用用**独立文件目录**做续传：每张图下完立即存成 `data/{gid}_pages/{页码}`，中断（断电/重启/看门狗超时）后下次转存会扫描该目录，跳过已下页、只补剩余部分。全部下完才打包成 `archive.zip`。
 
-- 续传时会校验已写数据完整性（`testzip()`），损坏则自动从头下载
-- 进度条会从已有百分比起步（如 50%），这是正常的续传行为
-- **不要手动删除 `.zip.tmp`**，除非想强制重新下载
+- 若 `archive.zip` 已存在（下完但没传上云），下次转存直接复用，不重新下载
+- 进度条从已有百分比起步（如 50%）是正常续传行为
+- **不要手动删除 `{gid}_pages/` 目录**，除非想强制重新下载
 
 ## 验证清单
 
